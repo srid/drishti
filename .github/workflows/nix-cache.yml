@@ -1,7 +1,8 @@
-# Two jobs, one cache (https://cache.nixos.asia/oss):
+# Two jobs, one cache (https://cache.kolu.dev/kolu-r2 — kolu's odu-served
+# bucket, the same cache juspay/kolu's own nix-cache.yml pushes to):
 #
 #   build-and-push    — build the default package on linux + darwin and push
-#                       each closure (input-addressed) to the shared cache.
+#                       its closure (input-addressed) to the cache.
 #   publish-closures  — the AGENT closure, content-addressed: rewrite it with
 #                       Nix 2.34.8, smoke it, push it, and publish the index
 #                       `@kolu/surface-remote` reads (`<rev>/<system>/<attr>.json`
@@ -14,8 +15,8 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Least privilege — the jobs need the checkout, and publish-closures the
-# ATTIC_TOKEN secret plus write access to the `ca-index` branch it pushes.
+# Least privilege — the jobs need the checkout and the ODU_CACHE_TOKEN secret,
+# and publish-closures write access to the `ca-index` branch it pushes.
 permissions:
   contents: read
 
@@ -45,49 +46,46 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
 
       # Pin by commit (CodeQL: unpinned third-party action). v35 → 9f63be7.
-      # v35 defaults to Nix 2.34.7, new enough for `nix profile add`.
+      # The two cache lines are the flake's own `nixConfig` (flake.nix).
       - uses: nixbuild/nix-quick-install-action@9f63be77f412a248c9d9a65a4c82cf066cdf8f0c # v35
         with:
           nix_conf: |
-            extra-substituters = https://cache.nixos.asia/oss
-            extra-trusted-public-keys = oss:KO872wNJkCDgmGN3xy9dT89WAhvv13EiKncTtHDItVU=
+            extra-substituters = https://cache.kolu.dev/kolu-r2
+            extra-trusted-public-keys = kolu-r2-1:7KmFrK05rVrnxkyZi9hJGnJJmRCpg87u6MUQIk7nokQ=
             accept-flake-config = true
-
-      # ryanccn/attic-action used to do the install/login/push below, but it
-      # installs attic by resolving UNPINNED nixpkgs-unstable through the
-      # GitHub API at run time — one API 503 fails the job (it did, here and
-      # repo-wide in kolu, 2026-07-16), and even green runs re-fetch an
-      # unpinned rev. Its logic is four CLI calls, so do them directly,
-      # installing attic from the repo's own npins-pinned nixpkgs: the exact
-      # tarball URL nix/nixpkgs.nix builds from (no ref resolution, no
-      # api.github.com), with attic-client substituted from cache.nixos.org.
-      # No `attic use` — the nix_conf above already wires the substituter.
-      # Ported from kolu #1869 (merge 5c687e0b0).
-      - name: Install attic (pinned) and log in
-        run: |
-          nix profile add "$(jq -r .pins.nixpkgs.url npins/sources.json)#attic-client"
-          attic login --set-default oss https://cache.nixos.asia '${{ secrets.ATTIC_TOKEN }}'
-          nix path-info --all | sort > "$RUNNER_TEMP/pre-build-paths"
 
       - name: Test
         run: nix develop --command just test
 
+      # The out-paths are the push list: the step below pushes their closures,
+      # named directly rather than inferred from a before/after snapshot of
+      # the whole store.
       - name: Build
-        run: nix build -L --print-out-paths
-
-      # Push every store path the build produced (post minus pre snapshot,
-      # minus .drv/.check/.lock clutter) — same set attic-action pushed from
-      # its post step, without the action. A failed build pushes nothing
-      # (deliberate difference: the action's post-step pushed partial paths).
-      - name: Push to Attic
-        # Explicit `shell: bash` turns on pipefail, so a failure anywhere in
-        # the pipe fails the step — not just the final `attic push`.
+        id: build
         shell: bash
         run: |
-          nix path-info --all | sort \
-            | comm -13 "$RUNNER_TEMP/pre-build-paths" - \
-            | grep -Ev '\.(drv|drv\.chroot|check|lock)$' \
-            | attic push --stdin oss
+          set -euo pipefail
+          paths=$(nix build -L --print-out-paths)
+          printf '%s\n' "$paths"
+          {
+            printf 'paths<<DRISHTI_OUTPUTS\n'
+            printf '%s\n' "$paths"
+            printf 'DRISHTI_OUTPUTS\n'
+          } >> "$GITHUB_OUTPUT"
+
+      # odu's own push action, pinned by commit — the same pin juspay/kolu's
+      # nix-cache.yml uses. It builds the odu it pushes with from that commit,
+      # skips what cache.nixos.org already signs, and then reads every pushed
+      # path back from the substituter. No `cache:`: the action asks
+      # `odu cache target`, which reads the one odu substituter in
+      # ./flake.nix's `nixConfig`, and the cache states its own push origin
+      # and bucket. No `pin:`: it pins on the default branch only. The token
+      # rule lives in the action: a pull request without the secret (any fork
+      # PR) builds and pushes nothing; a `push` event without it fails.
+      - uses: juspay/odu/.github/actions/push@0e4f727ca491a1094254447b97225cfba0015592
+        with:
+          token: ${{ secrets.ODU_CACHE_TOKEN }}
+          paths: ${{ steps.build.outputs.paths }}
 
   # The AGENT closure, published content-addressed, plus the index
   # `@kolu/surface-remote` reads (`publish-closure` from juspay/kolu#2294).
@@ -118,29 +116,25 @@ jobs:
       # not merely cache warmth: the source bakes `commit-hash` from THIS
       # checkout, and the action refuses an index key that is not a prefix of
       # the commit being published. The fork-PR case is unchanged: no
-      # `ATTIC_TOKEN`, so nothing is pushed either way.
+      # `ODU_CACHE_TOKEN`, so nothing is pushed either way.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
 
-      - id: agent
-        # What the source publishes, DERIVED from the one inventory it carries:
-        # `.#agent-flake-source`'s sidecar names the cache and the index branch,
-        # and its `commit-hash` is the index key. `attic-client` comes from the
-        # same npins-pinned nixpkgs the build job installs it from.
-        run: |
-          echo "nixpkgs=$(jq -r .pins.nixpkgs.url npins/sources.json)" >> "$GITHUB_OUTPUT"
-
-      # Pinned by commit (the tag would float). `smoke` is REQUIRED for every
-      # installable — an attr with no line fails the run rather than passing
-      # having proven nothing. `--help` loads the whole agent module graph and
-      # exits 0, which is exactly "the rewritten program execs".
-      - uses: juspay/kolu/.github/actions/publish-closure@5b14790a4eb9c383dfd7fa247bbff1af60f9eb92
+      # Pinned to the kolu commit npins pins (npins/sources.json → kolu), so
+      # the action reads the very `binary-cache.json` shape that pin's
+      # agent-source-tree.nix bakes. The source says where and how to push:
+      # its first substituter, and `pusher = { kind = "odu"; }` (default.nix),
+      # which the action runs as `odu cache push --whole` from kolu's own odu
+      # pin under `odu-cache-token`. `smoke` is REQUIRED for every installable
+      # — an attr with no line fails the run rather than passing having proven
+      # nothing. `--help` loads the whole agent module graph and exits 0,
+      # which is exactly "the rewritten program execs".
+      - uses: juspay/kolu/.github/actions/publish-closure@31fd0fd41388a470af6bf6a8aa54fd9fb02a6eba
         with:
           source: .#agent-flake-source
           installables: drishti-agent
           latest: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
           smoke: |
             drishti-agent=bin/drishti-agent --help
-          attic-nixpkgs: ${{ steps.agent.outputs.nixpkgs }}
-          attic-token: ${{ secrets.ATTIC_TOKEN }}
+          odu-cache-token: ${{ secrets.ODU_CACHE_TOKEN }}

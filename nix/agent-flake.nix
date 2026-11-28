@@ -24,10 +24,11 @@
   # caches `nix build --accept-flake-config <source>#…` would, and a manual
   # build cannot drift from the provisioning path. Same strings as the root
   # flake's nixConfig: CI pushes the agent's content-addressed builds to this
-  # cache (`.github/actions/publish-closure`), and the host pulls them from it.
+  # cache (kolu's `publish-closure` action, in nix-cache.yml), and the host
+  # pulls them from it.
   nixConfig = {
-    extra-substituters = "https://cache.nixos.asia/oss";
-    extra-trusted-public-keys = "oss:KO872wNJkCDgmGN3xy9dT89WAhvv13EiKncTtHDItVU=";
+    extra-substituters = "https://cache.kolu.dev/kolu-r2";
+    extra-trusted-public-keys = "kolu-r2-1:7KmFrK05rVrnxkyZi9hJGnJJmRCpg87u6MUQIk7nokQ=";
   };
 
   outputs = { self, bun2nix, ... }:
