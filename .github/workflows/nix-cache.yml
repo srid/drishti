@@ -73,15 +73,12 @@ jobs:
             printf 'DRISHTI_OUTPUTS\n'
           } >> "$GITHUB_OUTPUT"
 
-      # odu's own push action, pinned by commit — the same pin juspay/kolu's
-      # nix-cache.yml uses. It builds the odu it pushes with from that commit,
-      # skips what cache.nixos.org already signs, and then reads every pushed
-      # path back from the substituter. No `cache:`: the action asks
-      # `odu cache target`, which reads the one odu substituter in
-      # ./flake.nix's `nixConfig`, and the cache states its own push origin
-      # and bucket. No `pin:`: it pins on the default branch only. The token
-      # rule lives in the action: a pull request without the secret (any fork
-      # PR) builds and pushes nothing; a `push` event without it fails.
+      # odu's push action, at the commit juspay/kolu's nix-cache.yml pins. It
+      # finds the cache from ./flake.nix's `nixConfig` (`odu cache target`),
+      # skips what cache.nixos.org already signs, reads every pushed path back
+      # from the substituter, and pins the closure on the default branch only.
+      # No token on a pull request (a fork PR): builds, pushes nothing. No
+      # token on a `push` event: fails.
       - uses: juspay/odu/.github/actions/push@0e4f727ca491a1094254447b97225cfba0015592
         with:
           token: ${{ secrets.ODU_CACHE_TOKEN }}
@@ -93,9 +90,9 @@ jobs:
   # (2.34.8 — a line whose content-addressed hashes consumers on 2.17–2.34
   # recompute identically), and that must be the job's only Nix.
   #
-  # On a pull request this validates: it rewrites, smokes and import-verifies
-  # every exposed attr, and pushes nothing but the rewritten paths' absence of
-  # an index (the index push is skipped for pull_request). On a push to master
+  # On a pull request this validates: it rewrites, smokes, pushes and
+  # import-verifies every exposed attr, and writes no index (the index push is
+  # skipped for pull_request). On a push to master
   # it also writes `<rev>/<system>/<attr>.json` to `ca-index` (born on the
   # first such run) — the entry a dial from that revision pulls with no trust
   # on the host.
