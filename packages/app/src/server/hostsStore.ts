@@ -81,7 +81,9 @@ export async function saveHosts(
   hosts: readonly string[],
 ): Promise<void> {
   const cleaned = dedupe(hosts.filter((h) => h.length > 0));
-  await mkdir(dirname(file), { recursive: true });
+  // Mode 0700, not the umask default: with no override this IS the local
+  // agent's daemon home, and the agent refuses any home with group/other bits.
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   await writeFile(
     file,
     `${JSON.stringify({ hosts: cleaned }, null, 2)}\n`,
