@@ -50,6 +50,7 @@ import { buildClient } from "./build";
 import { buildHostPool } from "./hostRegistry";
 import { loadHosts, resolveHostsFile, saveHosts } from "./hostsStore";
 import { installStderrTimestamps, makeLogger } from "./log";
+import { ensureStateDir } from "./stateDir";
 import { startWakeMonitor } from "./wakeMonitor";
 import { WS_MAX_PAYLOAD_BYTES } from "./wsFrameCap";
 
@@ -113,6 +114,12 @@ async function main(): Promise<void> {
   log(`agent identity: ${expectedBuildId}`);
 
   const hostsFile = resolveHostsFile();
+  // The local agent's daemon home: $HOME/.local/state/drishti, HOME-anchored
+  // and deliberately not $XDG_STATE_HOME (the hosts file above may be). It
+  // must be owner-only 0700 before any host dials — `@kolu/surface-daemon`
+  // refuses a lax home, and earlier servers created this one with the umask
+  // default.
+  await ensureStateDir();
   const cliHosts = argv._.host;
   // Validate CLI host args at the same boundary as the admin surface and the
   // persisted file — a host that ssh would parse as an option must never

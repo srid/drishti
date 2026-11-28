@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +24,9 @@ describe("hostsStore", () => {
     const file = join(dir, "nested", "deeper", "hosts.json");
     try {
       await saveHosts(file, ["host-a", "user@host-b", "127.0.0.1"]);
+      // 0700, not the umask default: with no override this leaf IS the local
+      // agent's daemon home, which refuses group/other access.
+      expect(statSync(join(dir, "nested", "deeper")).mode & 0o777).toBe(0o700);
       expect(await loadHosts(file)).toEqual([
         "host-a",
         "user@host-b",
