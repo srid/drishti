@@ -160,14 +160,16 @@ describe("epoch gate — the fleet arm's previous-epoch resident", () => {
       expect(hello.buildId).toBe(buildId);
 
       // ONE takeover: the mute holder is gone, and the gate names somebody else.
-      await waitForDeath(mutePid);
+      // The bound is above the front's own silence wait (25 s) plus its reap, so
+      // this measures the takeover, not the patience of the test.
+      await waitForDeath(mutePid, 40_000);
       expect(gatePid(home)).not.toBe(mutePid);
 
       // And the link is a working surface, not just a handshake.
       const info = await dial.control.hello();
       expect(info.stateRoot.length).toBeGreaterThan(0);
     },
-    60_000,
+    90_000,
   );
 
   it.skipIf(!daemonTests)(
@@ -184,7 +186,7 @@ describe("epoch gate — the fleet arm's previous-epoch resident", () => {
       const dial1 = await dialOverStdio(front1.stdout!, front1.stdin!);
       dials.push(dial1);
       await dial1.control.hello();
-      await waitForDeath(mutePid);
+      await waitForDeath(mutePid, 40_000);
       const adoptedPid = gatePid(home);
       expect(adoptedPid).not.toBe(mutePid);
 
@@ -199,7 +201,7 @@ describe("epoch gate — the fleet arm's previous-epoch resident", () => {
       expect(hello2.buildId).toBe(buildId);
       expect(gatePid(home)).toBe(adoptedPid);
     },
-    60_000,
+    90_000,
   );
 });
 

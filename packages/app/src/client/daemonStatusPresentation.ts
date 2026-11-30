@@ -259,12 +259,17 @@ function causeEvidence(cause: UnconvergedCauseWire): string[] {
     case "probe-failed":
       return [`cause probe-failed · `];
     case "unspeakable-protocol":
-      // The daemon at our rendezvous speaks a protocol epoch this supervisor
-      // cannot decode. The pid is the actionable fact: drishti never recycles,
-      // so the survivor is left standing and an operator must stop it by hand.
+      // The daemon at our rendezvous could not be read at all: it answered our
+      // first frame with bytes this supervisor cannot decode, or it accepted the
+      // connection and said nothing for the whole silence bound. The wire carries
+      // no trigger, so the line names both observations rather than asserting a
+      // cause the probe never saw. The pid is the actionable fact: drishti never
+      // recycles, so the survivor is left standing and an operator must stop it
+      // by hand.
       return [
         `cause unspeakable-protocol · pid ${cause.pid} · ${cause.socketPath}`,
         `gate ${cause.gatePath}`,
+        "the daemon accepted the connection and stopped answering, or answered in a protocol this build cannot read",
       ];
     default: {
       const _e: never = cause;

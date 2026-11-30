@@ -105,9 +105,11 @@ export const UnconvergedCauseWireSchema = Schema.Union([
   }),
   /**
    * PLAN D6 / review #3, new with the Effect protocol epoch: the daemon at our
-   * rendezvous answered our first frame with bytes this supervisor cannot
-   * decode — it speaks the PREVIOUS epoch (oRPC's base64 peer framing). Not a
-   * version skew: a version is something you read off a wire you can speak.
+   * rendezvous could not be read at all — it answered our first frame with
+   * bytes this supervisor cannot decode, or it accepted the connection and
+   * said nothing for the whole silence bound. Not a version skew: a version is
+   * something you read off a wire you can speak. The wire carries no trigger, so
+   * nothing downstream may assert which of the two it was.
    *
    * Raised ONLY for a peer whose gate file is ours and whose pid we verified,
    * so a stranger squatting the socket still folds to `probe-failed`. drishti's

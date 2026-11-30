@@ -137,9 +137,11 @@ function facesOver(
  * blind fails these tests at the gate instead of ten seconds later as a
  * nondescript transport death.
  *
- * The deadline is the test-lane budget, not the connector's 180s: a front on
+ * The deadline is the test-lane budget, not the connector's 200s: a front on
  * this same box either converges quickly or has something to say, and a suite
- * should report that as a failure long before an ssh dial would give up.
+ * should report that as a failure long before an ssh dial would give up. It
+ * sits above the front's own silence bound (25 s), because a front that finds a
+ * mute resident waits that long before it takes the resident over and greets.
  */
 export async function dialOverStdio(
   read: Readable,
@@ -147,7 +149,7 @@ export async function dialOverStdio(
 ): Promise<DaemonDial> {
   const readiness = await awaitStdioReadiness({
     read,
-    deadlineMs: 30_000,
+    deadlineMs: 60_000,
     describe: "drishti-agent --stdio front",
   });
   const link = await stdioLink({
