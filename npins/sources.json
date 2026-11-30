@@ -7,10 +7,10 @@
         "owner": "juspay",
         "repo": "kolu"
       },
-      "branch": "solid-2-switch",
+      "branch": "master",
       "submodules": false,
-      "revision": "2d892e713aa31970f448e4b929ca48d341a8116a",
-      "url": "https://github.com/juspay/kolu/archive/2d892e713aa31970f448e4b929ca48d341a8116a.tar.gz",
+      "revision": "b44bc740a6954348be5992260afe7d10db31b78e",
+      "url": "https://github.com/juspay/kolu/archive/b44bc740a6954348be5992260afe7d10db31b78e.tar.gz",
       "hash": "sha256-L745eONBB+1ziMt+b+u9BLZY7yhh+a1fGy/gsIllrQk="
     },
     "nixpkgs": {
