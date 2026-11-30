@@ -9,9 +9,9 @@
       },
       "branch": "solid-2-switch",
       "submodules": false,
-      "revision": "5e7880232efec10641bedb177313f5dff55e2bc5",
-      "url": "https://github.com/juspay/kolu/archive/5e7880232efec10641bedb177313f5dff55e2bc5.tar.gz",
-      "hash": "sha256-P2gVj8j2WJWNw8DKFmGyzwBwqFCQGO8AnKkzbxIFDgE="
+      "revision": "66b81f639599dc7a5d4a2a1000443ef0fd4e465b",
+      "url": "https://github.com/juspay/kolu/archive/66b81f639599dc7a5d4a2a1000443ef0fd4e465b.tar.gz",
+      "hash": "sha256-+KO51MQ+CQb/U2YOCDvVxdvdAY7N1e+36/+/GIr9cc8="
     },
     "nixpkgs": {
       "type": "Git",
