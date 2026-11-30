@@ -151,6 +151,11 @@ let
       # `commit-hash` — a dial from a published revision has the host pull it
       # with NO trust (the `ca-index` branch is born on the first master run).
       closureIndex = { repo = "srid/drishti"; branch = "ca-index"; };
+      # HOW that cache is pushed: the publish-closure action runs
+      # `odu cache push --whole` against the first substituter of
+      # nix/agent-flake.nix's nixConfig; the cache states its own push origin
+      # and bucket, so nothing but the client is named here.
+      pusher = { kind = "odu"; };
       extraFiles = { "commit-hash" = commitHash; };
     };
 

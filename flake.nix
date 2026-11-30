@@ -14,12 +14,13 @@
 {
   inputs.bun2nix.url = "github:juspay/bun2nix/rawflake";
 
-  # Pull prebuilt closures from Juspay's shared OSS Attic cache. CI (see
-  # .github/workflows/nix-cache.yml) pushes each build here, warming both CI
-  # and local `nix build`s.
+  # Pull prebuilt closures from kolu's binary cache (an odu bucket, the one
+  # juspay/kolu's own flake declares). CI (see .github/workflows/nix-cache.yml)
+  # pushes each build here, warming both CI and local `nix build`s — and the
+  # push step finds the cache through THIS line (`odu cache target`).
   nixConfig = {
-    extra-substituters = "https://cache.nixos.asia/oss";
-    extra-trusted-public-keys = "oss:KO872wNJkCDgmGN3xy9dT89WAhvv13EiKncTtHDItVU=";
+    extra-substituters = "https://cache.kolu.dev/kolu-r2";
+    extra-trusted-public-keys = "kolu-r2-1:7KmFrK05rVrnxkyZi9hJGnJJmRCpg87u6MUQIk7nokQ=";
   };
 
   outputs = { self, bun2nix, ... }:
