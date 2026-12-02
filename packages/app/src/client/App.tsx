@@ -120,6 +120,7 @@ import {
   fallbackTableMarker,
   fullyBlindErrno,
   processComparator,
+  processCellDetailText,
   processDetailMemoryText,
   processInspectionNotes,
   processMatches,
@@ -133,6 +134,7 @@ import {
   processTableCell,
   processThreadCell,
   unreadableTableMarker,
+  withheldTableMarker,
 } from "./processPresentation";
 import {
   type SourceErrorFact,
@@ -2215,6 +2217,19 @@ function UnreadableMark(props: { errno: string }) {
   );
 }
 
+function WithheldMark(props: { errno: string }) {
+  const marker = () => withheldTableMarker(props.errno);
+  return (
+    <span
+      class="cursor-help text-gray-400/60 hover:text-gray-500 dark:text-gray-500/60 dark:hover:text-gray-400"
+      title={marker().title}
+      aria-label={marker().ariaLabel}
+    >
+      <span aria-hidden="true">{marker().glyph}</span>
+    </span>
+  );
+}
+
 function FallbackMark(props: { command: string }) {
   const marker = () => fallbackTableMarker(props.command);
   return (
@@ -2232,7 +2247,9 @@ function CompactCellValue(props: { cell: ProcessTableCellPresentation }) {
   return (
     <Show
       when={
-        props.cell.kind === "unreadable" ? props.cell.text : undefined
+        props.cell.kind === "unreadable" || props.cell.kind === "withheld"
+          ? props.cell.text
+          : undefined
       }
       fallback={
         // The marker is an adornment, not part of the value's inline width.
@@ -2254,7 +2271,14 @@ function CompactCellValue(props: { cell: ProcessTableCellPresentation }) {
         </span>
       }
     >
-      {(errno) => <UnreadableMark errno={errno()} />}
+      {(errno) => (
+        <Show
+          when={props.cell.kind === "withheld"}
+          fallback={<UnreadableMark errno={errno()} />}
+        >
+          <WithheldMark errno={errno()} />
+        </Show>
+      )}
     </Show>
   );
 }
@@ -2310,6 +2334,10 @@ function ProcessDetail(props: {
   const memoryCell = () => processTableCell(p(), "mem", memoryText());
   const cpuCell = () =>
     processTableCell(p(), "cpu_time", `${p().cpuPct.toFixed(1)}%`);
+  const threadsCell = () =>
+    processThreadCell(p(), p().threads?.toString() ?? "—");
+  const portsCell = () =>
+    processTableCell(p(), "ports", "none observed");
   const startedText = () => {
     const started = p().startedAtMs;
     return started === null ? "—" : new Date(started).toLocaleString();
@@ -2358,7 +2386,9 @@ function ProcessDetail(props: {
                 : ""
             }`}
           >
-            {processTableCell(p(), "argv", p().command || "—").text}
+            {processCellDetailText(
+              processTableCell(p(), "argv", p().command || "—"),
+            )}
           </span>
         </DetailRow>
         <DetailRow label="cwd">
@@ -2369,7 +2399,9 @@ function ProcessDetail(props: {
                 : "break-all"
             }
           >
-            {processTableCell(p(), "cwd", p().cwd ?? "—").text}
+            {processCellDetailText(
+              processTableCell(p(), "cwd", p().cwd ?? "—"),
+            )}
           </span>
         </DetailRow>
         <DetailRow label="cpu">
@@ -2408,7 +2440,9 @@ function ProcessDetail(props: {
                 : ""
             }`}
           >
-            {processTableCell(p(), "status", processStateText(p().state)).text}
+            {processCellDetailText(
+              processTableCell(p(), "status", processStateText(p().state)),
+            )}
           </span>
         </DetailRow>
         <DetailRow label="nice">
@@ -2419,24 +2453,27 @@ function ProcessDetail(props: {
                 : ""
             }`}
           >
-            {processTableCell(p(), "status", p().nice?.toString() ?? "—").text}
+            {processCellDetailText(
+              processTableCell(p(), "status", p().nice?.toString() ?? "—"),
+            )}
           </span>
         </DetailRow>
         <Show
           when={
             p().threads !== null ||
-            processThreadCell(p(), "").kind === "unreadable"
+            threadsCell().kind === "unreadable" ||
+            threadsCell().kind === "withheld"
           }
         >
           <DetailRow label="threads">
             <span
               class={`tabular-nums ${
-                processThreadCell(p(), "").kind === "unreadable"
+                threadsCell().kind === "unreadable"
                   ? "text-amber-600 dark:text-amber-400"
                   : ""
               }`}
             >
-              {processThreadCell(p(), p().threads?.toString() ?? "—").text}
+              {processCellDetailText(threadsCell())}
             </span>
           </DetailRow>
         </Show>
@@ -2457,7 +2494,24 @@ function ProcessDetail(props: {
         <DetailRow label="listeners">
           <Show
             when={p().listeners.length > 0}
-            fallback={<span class="text-gray-400">none observed</span>}
+            fallback={
+              <Show
+                when={portsCell().kind === "plain" ? undefined : portsCell()}
+                fallback={<span class="text-gray-400">none observed</span>}
+              >
+                {(cell) => (
+                  <span
+                    class={
+                      cell().kind === "unreadable"
+                        ? "text-amber-600 dark:text-amber-400"
+                        : undefined
+                    }
+                  >
+                    {processCellDetailText(cell())}
+                  </span>
+                )}
+              </Show>
+            }
           >
             <span class="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
               <For each={p().listeners}>

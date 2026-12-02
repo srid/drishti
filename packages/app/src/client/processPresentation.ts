@@ -25,10 +25,22 @@ const PUBLISHED_PROCESS_FACETS: readonly ProcessTableFacet[] = [
   "argv",
 ];
 
-/** One cell's qualification: native text, unreadable errno, or command-recovered
- * value. Illegal combinations (warning + fallback) are unrepresentable. */
+/** Why a fact came back missing: the OS refuses to disclose it to this user
+ * (the owner or root can read it), or the read itself failed. */
+export type UnreadableCause = "withheld" | "failed";
+
+/** Permission errnos mean disclosure was withheld, not that the read broke.
+ * Errno only: a non-dumpable process of the SAME user is also `EACCES`. */
+export function unreadableCause(errno: string): UnreadableCause {
+  return errno === "EACCES" || errno === "EPERM" ? "withheld" : "failed";
+}
+
+/** One cell's qualification: native text, a withheld or failed errno, or a
+ * command-recovered value. Illegal combinations (warning + fallback) are
+ * unrepresentable. */
 export type ProcessTableCellPresentation =
   | { kind: "plain"; text: string }
+  | { kind: "withheld"; text: string }
   | { kind: "unreadable"; text: string }
   | { kind: "fallback"; text: string; command: string };
 
@@ -45,6 +57,16 @@ export function unreadableTableMarker(errno: string): TableMarker {
     glyph: "⊘",
     title: errno,
     ariaLabel: `Unreadable: ${errno}`,
+  };
+}
+
+/** A fact the OS withholds from this user is a standing rule, not a fault:
+ * same glyph, grey treatment, words instead of a bare errno. */
+export function withheldTableMarker(errno: string): TableMarker {
+  return {
+    glyph: "⊘",
+    title: `Not disclosed by the OS to this user (${errno}). The process owner or root can read it.`,
+    ariaLabel: `Not disclosed by the OS to this user (${errno}): the process owner or root can read it.`,
   };
 }
 
@@ -171,7 +193,10 @@ export function processTableCell(
   readableText: string,
 ): ProcessTableCellPresentation {
   const blind = process.unreadable.find((fact) => fact.facet === facet);
-  if (blind !== undefined) return { kind: "unreadable", text: blind.errno };
+  if (blind !== undefined)
+    return unreadableCause(blind.errno) === "withheld"
+      ? { kind: "withheld", text: blind.errno }
+      : { kind: "unreadable", text: blind.errno };
   const fallback = process.fallbacks.find((fact) => fact.facet === facet);
   return fallback === undefined
     ? { kind: "plain", text: readableText }
@@ -268,6 +293,16 @@ export function processRowUptime(
   return formatProcessUptime(remoteStartedAtMs, nowMs, toLocalTime);
 }
 
+/** Detail-panel wording for a qualified cell. Only a withheld fact needs
+ * words: a bare errno there would read as a fault. */
+export function processCellDetailText(
+  cell: ProcessTableCellPresentation,
+): string {
+  return cell.kind === "withheld"
+    ? `not disclosed (${cell.text})`
+    : cell.text;
+}
+
 export interface ProcessInspectionNote {
   text: string;
   tone: "warn" | "quiet";
@@ -280,10 +315,14 @@ export function processInspectionNotes(
   process: Process,
 ): ProcessInspectionNote[] {
   return [
-    ...process.unreadable.map(({ facet, errno }) => ({
-      text: `${facet} blind (${errno})`,
-      tone: "warn" as const,
-    })),
+    ...process.unreadable.map(({ facet, errno }) =>
+      unreadableCause(errno) === "withheld"
+        ? {
+            text: `${facet} withheld by OS (${errno})`,
+            tone: "quiet" as const,
+          }
+        : { text: `${facet} blind (${errno})`, tone: "warn" as const },
+    ),
     ...process.fallbacks.map(({ facet, command }) => ({
       text: `${facet} via ${command}`,
       tone: "quiet" as const,
