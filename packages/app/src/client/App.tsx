@@ -2182,7 +2182,7 @@ function ProcessRow(props: {
             {(errno) => (
               <span class="flex items-center gap-1">
                 unreadable
-                <UnreadableMark errno={errno()} />
+                <QualifierMark kind="unreadable" errno={errno()} />
               </span>
             )}
           </Show>
@@ -2204,24 +2204,24 @@ function ProcessRow(props: {
   );
 }
 
-function UnreadableMark(props: { errno: string }) {
-  const marker = () => unreadableTableMarker(props.errno);
+// One hoverable mark for "this fact is missing": amber for a failed read, grey
+// for disclosure the OS withholds. The glyph is the same; the tone and the
+// wording the marker carries differ.
+function QualifierMark(props: {
+  kind: "unreadable" | "withheld";
+  errno: string;
+}) {
+  const marker = () =>
+    props.kind === "withheld"
+      ? withheldTableMarker(props.errno)
+      : unreadableTableMarker(props.errno);
   return (
     <span
-      class="cursor-help text-amber-500/60 hover:text-amber-500 dark:text-amber-400/60 dark:hover:text-amber-400"
-      title={marker().title}
-      aria-label={marker().ariaLabel}
-    >
-      <span aria-hidden="true">{marker().glyph}</span>
-    </span>
-  );
-}
-
-function WithheldMark(props: { errno: string }) {
-  const marker = () => withheldTableMarker(props.errno);
-  return (
-    <span
-      class="cursor-help text-gray-400/60 hover:text-gray-500 dark:text-gray-500/60 dark:hover:text-gray-400"
+      class={`cursor-help ${
+        props.kind === "withheld"
+          ? "text-gray-400/60 hover:text-gray-500 dark:text-gray-500/60 dark:hover:text-gray-400"
+          : "text-amber-500/60 hover:text-amber-500 dark:text-amber-400/60 dark:hover:text-amber-400"
+      }`}
       title={marker().title}
       aria-label={marker().ariaLabel}
     >
@@ -2272,12 +2272,10 @@ function CompactCellValue(props: { cell: ProcessTableCellPresentation }) {
       }
     >
       {(errno) => (
-        <Show
-          when={props.cell.kind === "withheld"}
-          fallback={<UnreadableMark errno={errno()} />}
-        >
-          <WithheldMark errno={errno()} />
-        </Show>
+        <QualifierMark
+          kind={props.cell.kind === "withheld" ? "withheld" : "unreadable"}
+          errno={errno()}
+        />
       )}
     </Show>
   );
@@ -2453,13 +2451,7 @@ function ProcessDetail(props: {
             )}
           />
         </DetailRow>
-        <Show
-          when={
-            p().threads !== null ||
-            threadsCell().kind === "unreadable" ||
-            threadsCell().kind === "withheld"
-          }
-        >
+        <Show when={p().threads !== null || threadsCell().kind !== "plain"}>
           <DetailRow label="threads">
             <DetailCellValue class="tabular-nums" cell={threadsCell()} />
           </DetailRow>
