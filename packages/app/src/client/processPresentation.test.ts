@@ -5,6 +5,7 @@ import {
   fallbackTableMarker,
   processComparator,
   type ProcessLookup,
+  processCellDetailText,
   processDetailMemoryText,
   processInspectionNotes,
   processMatches,
@@ -14,7 +15,9 @@ import {
   processTableRowPresentation,
   processTableCell,
   processThreadCell,
+  unreadableCause,
   unreadableTableMarker,
+  withheldTableMarker,
 } from "./processPresentation";
 
 /** The comparator takes a LOOKUP now (the process table reads a keyed store, not a
@@ -77,26 +80,50 @@ describe("process table qualified cells", () => {
   it("keeps per-cell errno markers for a partially-blind row", () => {
     const rendered = processTableRowPresentation(
       42,
-      process([{ facet: "ports", errno: "EACCES" }]),
+      process([{ facet: "ports", errno: "EIO" }]),
       "1m",
     );
 
     expect(rendered.dimmed).toBe(false);
     expect(rendered.cells.ports).toEqual({
       kind: "unreadable",
-      text: "EACCES",
+      text: "EIO",
     });
     expect(rendered.cells.command).toEqual({ kind: "plain", text: "server" });
   });
 
-  it("renders a ports-blind errno in the PORTS cell instead of the empty dash", () => {
+  it("renders a withheld ports errno in the PORTS cell instead of the empty dash", () => {
     expect(
       processTableCell(
         process([{ facet: "ports", errno: "EACCES" }]),
         "ports",
         "—",
       ),
-    ).toEqual({ kind: "unreadable", text: "EACCES" });
+    ).toEqual({ kind: "withheld", text: "EACCES" });
+  });
+
+  it("treats a foreign process's withheld cwd and ports as quiet, not faulty", () => {
+    const foreign = {
+      ...process([
+        { facet: "cwd", errno: "EACCES" },
+        { facet: "ports", errno: "EACCES" },
+      ]),
+      user: "1000",
+      cpuPct: 12.5,
+      rssBytes: 4_000_000,
+      startedAtMs: 1_000,
+    };
+    const rendered = processTableRowPresentation(42, foreign, "4h 0m");
+
+    expect(rendered.dimmed).toBe(false);
+    for (const name of ["user", "cpu", "mem", "uptime", "command"] as const) {
+      expect(rendered.cells[name].kind).toBe("plain");
+    }
+    expect(rendered.cells.ports).toEqual({ kind: "withheld", text: "EACCES" });
+    expect(rendered.commandSecondary).toEqual({
+      kind: "withheld",
+      text: "EACCES",
+    });
   });
 
   it("keeps the dash for a readable process with no listeners", () => {
@@ -112,7 +139,7 @@ describe("process table qualified cells", () => {
         process([{ facet: "status", errno: "EACCES" }]),
         "8",
       ),
-    ).toEqual({ kind: "unreadable", text: "EACCES" });
+    ).toEqual({ kind: "withheld", text: "EACCES" });
     expect(
       processThreadCell(
         process([{ facet: "status_threads", errno: "ENOTSUP" }]),
@@ -121,11 +148,32 @@ describe("process table qualified cells", () => {
     ).toEqual({ kind: "unreadable", text: "ENOTSUP" });
   });
 
+  it("classifies permission errnos as withheld and everything else as failed", () => {
+    expect(unreadableCause("EACCES")).toBe("withheld");
+    expect(unreadableCause("EPERM")).toBe("withheld");
+    for (const errno of ["EIO", "ENOTSUP", "ENOENT"]) {
+      expect(unreadableCause(errno)).toBe("failed");
+      expect(
+        processTableCell(process([{ facet: "cwd", errno }]), "cwd", "—"),
+      ).toEqual({ kind: "unreadable", text: errno });
+    }
+  });
+
   it("reduces an errno to a subtle marker without losing hover or accessible text", () => {
     expect(unreadableTableMarker("EACCES")).toEqual({
       glyph: "⊘",
       title: "EACCES",
       ariaLabel: "Unreadable: EACCES",
+    });
+  });
+
+  it("words a withheld fact as an OS disclosure rule, not a failure", () => {
+    expect(withheldTableMarker("EACCES")).toEqual({
+      glyph: "⊘",
+      title:
+        "Not disclosed by the OS to this user (EACCES). The process owner or root can read it.",
+      ariaLabel:
+        "Not disclosed by the OS to this user (EACCES): the process owner or root can read it.",
     });
   });
 
@@ -165,7 +213,7 @@ describe("process detail presentation", () => {
     expect(processStateText(null)).toBe("—");
   });
 
-  it("lists blind and recovered facets together and never claims full native", () => {
+  it("lists withheld, blind and recovered facets together and never claims full native", () => {
     expect(processInspectionNotes(process([]))).toEqual([]);
     expect(
       processInspectionNotes(
@@ -175,9 +223,25 @@ describe("process detail presentation", () => {
         ),
       ),
     ).toEqual([
-      { text: "cwd blind (EPERM)", tone: "warn" },
+      { text: "cwd withheld by OS (EPERM)", tone: "quiet" },
       { text: "cpu_time via /bin/ps", tone: "quiet" },
     ]);
+    expect(
+      processInspectionNotes(process([{ facet: "ports", errno: "EACCES" }])),
+    ).toEqual([{ text: "ports withheld by OS (EACCES)", tone: "quiet" }]);
+    expect(
+      processInspectionNotes(process([{ facet: "ports", errno: "EIO" }])),
+    ).toEqual([{ text: "ports blind (EIO)", tone: "warn" }]);
+  });
+
+  it("words a withheld detail fact instead of showing a bare errno", () => {
+    expect(processCellDetailText({ kind: "withheld", text: "EACCES" })).toBe(
+      "not disclosed (EACCES)",
+    );
+    expect(processCellDetailText({ kind: "plain", text: "/srv" })).toBe("/srv");
+    expect(processCellDetailText({ kind: "unreadable", text: "EIO" })).toBe(
+      "EIO",
+    );
   });
 });
 

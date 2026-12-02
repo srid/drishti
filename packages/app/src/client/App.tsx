@@ -120,6 +120,7 @@ import {
   fallbackTableMarker,
   fullyBlindErrno,
   processComparator,
+  processCellDetailText,
   processDetailMemoryText,
   processInspectionNotes,
   processMatches,
@@ -133,6 +134,7 @@ import {
   processTableCell,
   processThreadCell,
   unreadableTableMarker,
+  withheldTableMarker,
 } from "./processPresentation";
 import {
   type SourceErrorFact,
@@ -2180,7 +2182,7 @@ function ProcessRow(props: {
             {(errno) => (
               <span class="flex items-center gap-1">
                 unreadable
-                <UnreadableMark errno={errno()} />
+                <QualifierMark kind="unreadable" errno={errno()} />
               </span>
             )}
           </Show>
@@ -2202,11 +2204,24 @@ function ProcessRow(props: {
   );
 }
 
-function UnreadableMark(props: { errno: string }) {
-  const marker = () => unreadableTableMarker(props.errno);
+// One hoverable mark for "this fact is missing": amber for a failed read, grey
+// for disclosure the OS withholds. The glyph is the same; the tone and the
+// wording the marker carries differ.
+function QualifierMark(props: {
+  kind: "unreadable" | "withheld";
+  errno: string;
+}) {
+  const marker = () =>
+    props.kind === "withheld"
+      ? withheldTableMarker(props.errno)
+      : unreadableTableMarker(props.errno);
   return (
     <span
-      class="cursor-help text-amber-500/60 hover:text-amber-500 dark:text-amber-400/60 dark:hover:text-amber-400"
+      class={`cursor-help ${
+        props.kind === "withheld"
+          ? "text-gray-400/60 hover:text-gray-500 dark:text-gray-500/60 dark:hover:text-gray-400"
+          : "text-amber-500/60 hover:text-amber-500 dark:text-amber-400/60 dark:hover:text-amber-400"
+      }`}
       title={marker().title}
       aria-label={marker().ariaLabel}
     >
@@ -2232,7 +2247,9 @@ function CompactCellValue(props: { cell: ProcessTableCellPresentation }) {
   return (
     <Show
       when={
-        props.cell.kind === "unreadable" ? props.cell.text : undefined
+        props.cell.kind === "unreadable" || props.cell.kind === "withheld"
+          ? props.cell.text
+          : undefined
       }
       fallback={
         // The marker is an adornment, not part of the value's inline width.
@@ -2254,19 +2271,43 @@ function CompactCellValue(props: { cell: ProcessTableCellPresentation }) {
         </span>
       }
     >
-      {(errno) => <UnreadableMark errno={errno()} />}
+      {(errno) => (
+        <QualifierMark
+          kind={props.cell.kind === "withheld" ? "withheld" : "unreadable"}
+          errno={errno()}
+        />
+      )}
     </Show>
   );
 }
 
-function DetailCellValue(props: { cell: ProcessTableCellPresentation }) {
+// The one renderer for a detail value. Wording and tone are decided here, so a
+// withheld fact never surfaces as a bare errno and a failed one is always amber,
+// whichever row renders it.
+function DetailCellValue(props: {
+  cell: ProcessTableCellPresentation;
+  class?: string;
+  // Class a readable value is painted with (e.g. CPU% colouring). A withheld or
+  // unreadable cell ignores it: those tones are fixed.
+  readableClass?: string;
+}) {
+  const tone = () => {
+    if (props.cell.kind === "unreadable")
+      return "text-amber-600 dark:text-amber-400";
+    if (props.cell.kind === "withheld") return "";
+    return props.readableClass ?? "";
+  };
   return (
-    <span class="inline-flex items-baseline gap-1">
-      {props.cell.text}
+    <span class={`${props.class ?? ""} ${tone()}`}>
+      {processCellDetailText(props.cell)}
       <Show
         when={props.cell.kind === "fallback" ? props.cell.command : undefined}
       >
-        {(command) => <FallbackMark command={command()} />}
+        {(command) => (
+          <span class="ml-1">
+            <FallbackMark command={command()} />
+          </span>
+        )}
       </Show>
     </span>
   );
@@ -2310,6 +2351,10 @@ function ProcessDetail(props: {
   const memoryCell = () => processTableCell(p(), "mem", memoryText());
   const cpuCell = () =>
     processTableCell(p(), "cpu_time", `${p().cpuPct.toFixed(1)}%`);
+  const threadsCell = () =>
+    processThreadCell(p(), p().threads?.toString() ?? "—");
+  const portsCell = () =>
+    processTableCell(p(), "ports", "none observed");
   const startedText = () => {
     const started = p().startedAtMs;
     return started === null ? "—" : new Date(started).toLocaleString();
@@ -2351,37 +2396,23 @@ function ProcessDetail(props: {
       </div>
       <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-xs">
         <DetailRow label="command">
-          <span
-            class={`break-all ${
-              processTableCell(p(), "argv", "").kind === "unreadable"
-                ? "text-amber-600 dark:text-amber-400"
-                : ""
-            }`}
-          >
-            {processTableCell(p(), "argv", p().command || "—").text}
-          </span>
+          <DetailCellValue
+            class="break-all"
+            cell={processTableCell(p(), "argv", p().command || "—")}
+          />
         </DetailRow>
         <DetailRow label="cwd">
-          <span
-            class={
-              processTableCell(p(), "cwd", "").kind === "unreadable"
-                ? "text-amber-600 dark:text-amber-400"
-                : "break-all"
-            }
-          >
-            {processTableCell(p(), "cwd", p().cwd ?? "—").text}
-          </span>
+          <DetailCellValue
+            class="break-all"
+            cell={processTableCell(p(), "cwd", p().cwd ?? "—")}
+          />
         </DetailRow>
         <DetailRow label="cpu">
-          <span
-            class={`tabular-nums ${
-              cpuCell().kind === "unreadable"
-                ? "text-amber-600 dark:text-amber-400"
-                : processPctColor(p().cpuPct)
-            }`}
-          >
-            <DetailCellValue cell={cpuCell()} />
-          </span>
+          <DetailCellValue
+            class="tabular-nums"
+            readableClass={processPctColor(p().cpuPct)}
+            cell={cpuCell()}
+          />
         </DetailRow>
         <DetailRow label="parent">
           <Show
@@ -2401,55 +2432,32 @@ function ProcessDetail(props: {
           </Show>
         </DetailRow>
         <DetailRow label="state">
-          <span
-            class={`tabular-nums ${
-              processTableCell(p(), "status", "").kind === "unreadable"
-                ? "text-amber-600 dark:text-amber-400"
-                : ""
-            }`}
-          >
-            {processTableCell(p(), "status", processStateText(p().state)).text}
-          </span>
+          <DetailCellValue
+            class="tabular-nums"
+            cell={processTableCell(
+              p(),
+              "status",
+              processStateText(p().state),
+            )}
+          />
         </DetailRow>
         <DetailRow label="nice">
-          <span
-            class={`tabular-nums ${
-              processTableCell(p(), "status", "").kind === "unreadable"
-                ? "text-amber-600 dark:text-amber-400"
-                : ""
-            }`}
-          >
-            {processTableCell(p(), "status", p().nice?.toString() ?? "—").text}
-          </span>
+          <DetailCellValue
+            class="tabular-nums"
+            cell={processTableCell(
+              p(),
+              "status",
+              p().nice?.toString() ?? "—",
+            )}
+          />
         </DetailRow>
-        <Show
-          when={
-            p().threads !== null ||
-            processThreadCell(p(), "").kind === "unreadable"
-          }
-        >
+        <Show when={p().threads !== null || threadsCell().kind !== "plain"}>
           <DetailRow label="threads">
-            <span
-              class={`tabular-nums ${
-                processThreadCell(p(), "").kind === "unreadable"
-                  ? "text-amber-600 dark:text-amber-400"
-                  : ""
-              }`}
-            >
-              {processThreadCell(p(), p().threads?.toString() ?? "—").text}
-            </span>
+            <DetailCellValue class="tabular-nums" cell={threadsCell()} />
           </DetailRow>
         </Show>
         <DetailRow label="memory">
-          <span
-            class={`tabular-nums ${
-              memoryCell().kind === "unreadable"
-                ? "text-amber-600 dark:text-amber-400"
-                : ""
-            }`}
-          >
-            <DetailCellValue cell={memoryCell()} />
-          </span>
+          <DetailCellValue class="tabular-nums" cell={memoryCell()} />
         </DetailRow>
         <DetailRow label="started">
           <span class="tabular-nums">{startedText()}</span>
@@ -2457,7 +2465,12 @@ function ProcessDetail(props: {
         <DetailRow label="listeners">
           <Show
             when={p().listeners.length > 0}
-            fallback={<span class="text-gray-400">none observed</span>}
+            fallback={
+              <DetailCellValue
+                readableClass="text-gray-400"
+                cell={portsCell()}
+              />
+            }
           >
             <span class="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
               <For each={p().listeners}>
