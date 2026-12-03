@@ -7,31 +7,19 @@
  * untracked read in a component body) returns the value from before the pass, so
  * the host view would see a stale scope or none at all.
  */
-import type { ScopedByEntry, SurfaceMapClient } from "@kolu/surface-map/client";
-import { scopedByEntry } from "@kolu/surface-map/client";
-import type { SurfaceMap } from "@kolu/surface-map";
+import {
+  type ScopedByEntry,
+  scopedByEntry,
+} from "@kolu/surface-map/client";
 import type { Pid } from "drishti-common";
 import { type Accessor, createSignal, type Setter } from "solid-js";
-import { hostSurfaceMap } from "../common/hostMap";
-
-/** The host map's client — the value `connectSurfaceMap(hostSurfaceMap, …)`
- *  returns, named once so this module can type the map without importing
- *  `./wire` (which dials a socket on import). */
-export type HostMapClient = typeof hostSurfaceMap extends SurfaceMap<
-  infer KS,
-  infer ES,
-  infer Failure,
-  infer Conn,
-  infer Sibs
->
-  ? SurfaceMapClient<KS, ES, Failure, Conn, Sibs>
-  : never;
+import type { HostMapClient } from "./wire";
 
 /** One host's remembered view state, held together with the host it belongs to. */
 export type HostScope = {
   readonly host: string;
-  selectedPid: Accessor<Pid | null>;
-  setSelectedPid: Setter<Pid | null>;
+  readonly selectedPid: Accessor<Pid | null>;
+  readonly setSelectedPid: Setter<Pid | null>;
 };
 
 /**

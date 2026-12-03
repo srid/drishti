@@ -33,7 +33,6 @@ import {
   createSignal,
   For,
   onCleanup,
-  type Setter,
   Show,
   type Signal,
   useContext,
@@ -1149,7 +1148,8 @@ function HostView(props: {
   raisedSince: (host: string, id: AlertId) => number | undefined;
 }) {
   // The host and its view state arrive as ONE value; the view looks nothing up
-  // and cannot be drawn without it.
+  // and cannot be drawn without it. The keyed `<Show>` mounts one view per scope
+  // value, so capturing it once here is right for this view's whole life.
   const host = props.scope.host;
 
   // `hostMap.entry(...)` is a PURE lens over the ONE admin transport's

@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it } from "bun:test";
 import { cleanup, render } from "@solidjs/testing-library";
-import { Show, createSignal, flush, type Accessor } from "solid-js";
+import { Show, createEffect, createSignal, flush, type Accessor } from "solid-js";
 import { directDispatch } from "@kolu/surface/links/direct";
 import { connectSurfaceMap } from "@kolu/surface-map/client";
 import {
@@ -16,16 +16,20 @@ import {
 } from "@kolu/surface-map/server";
 import type { ConnectionInfo } from "drishti-common/browser";
 import { type HostFailure, hostSurfaceMap } from "../common/hostMap";
-import {
-  createHostScopes,
-  type HostMapClient,
-  type HostScope,
-} from "./hostScope";
+import { createHostScopes, type HostScope } from "./hostScope";
+import type { HostMapClient } from "./wire";
 
 const A = "a";
 const B = "b";
 
 type LinkKind = "connected" | "connecting" | "failed";
+
+/** The client's observed entry state for each fixture link state. */
+const STATE_KIND: Record<LinkKind, string> = {
+  connected: "connected",
+  connecting: "warming",
+  failed: "failed",
+};
 
 function stateFor(
   kind: LinkKind,
@@ -121,7 +125,8 @@ async function settle(): Promise<void> {
 
 type Draw = {
   host: string;
-  expected: string | null;
+  /** The host selected when this draw ran. */
+  selectedAtDraw: string | null;
   scope: HostScope;
 };
 
@@ -134,11 +139,11 @@ afterEach(() => {
 function Probe(props: {
   scope: HostScope;
   draws: Draw[];
-  expected: () => string | null;
+  selectedAt: () => string | null;
 }) {
   props.draws.push({
     host: props.scope.host,
-    expected: props.expected(),
+    selectedAtDraw: props.selectedAt(),
     scope: props.scope,
   });
   return <div>{props.scope.host}</div>;
@@ -148,14 +153,23 @@ function Probe(props: {
 function App(props: {
   client: HostMapClient;
   selected: Accessor<string | null>;
+  selectedAt: () => string | null;
   draws: Draw[];
-  expected: () => string | null;
+  assessedKinds: string[];
 }) {
   const shown = createHostScopes(props.client, props.selected);
+  // A tracked read of the member's state, so the fixture proves the link state
+  // under test really reaches the client (not just the server registry).
+  createEffect(
+    () => props.client.entry(A).state().kind,
+    (kind) => {
+      props.assessedKinds.push(kind);
+    },
+  );
   return (
     <Show when={shown()} keyed fallback={<div>fleet</div>}>
       {(scope) => (
-        <Probe scope={scope} draws={props.draws} expected={props.expected} />
+        <Probe scope={scope} draws={props.draws} selectedAt={props.selectedAt} />
       )}
     </Show>
   );
@@ -167,32 +181,48 @@ async function setup(hosts: readonly string[], kind: LinkKind) {
 
   const [selected, setSelected] = createSignal<string | null>(null);
   const draws: Draw[] = [];
-  let expected: string | null = null;
+  const assessedKinds: string[] = [];
+  let selectedAt: string | null = null;
 
   render(() => (
     <App
       client={fixture.client}
       selected={selected}
+      selectedAt={() => selectedAt}
       draws={draws}
-      expected={() => expected}
+      assessedKinds={assessedKinds}
     />
   ));
   await settle();
+  expect(assessedKinds.at(-1)).toBe(STATE_KIND[kind]);
 
+  /** Select `host` (null = fleet) and assert what the screen shows afterwards.
+   *  A change of screen must add exactly one draw; an unchanged one adds none. */
   const show = async (host: string | null) => {
-    expected = host;
+    const beforeText = document.body.textContent;
+    const beforeDraws = draws.length;
+    selectedAt = host;
     setSelected(host);
     flush();
     await settle();
-    if (host !== null) expect(draws.at(-1)?.host).toBe(host);
+    if (host === null) {
+      expect(document.body.textContent).toBe("fleet");
+      expect(draws.length).toBe(beforeDraws);
+      return;
+    }
+    expect(document.body.textContent).toBe(host);
+    expect(draws.length).toBe(
+      beforeText === host ? beforeDraws : beforeDraws + 1,
+    );
+    expect(draws.at(-1)!.host).toBe(host);
   };
   await show(A);
   return { fixture, draws, show };
 }
 
-/** Case 5 for every draw: the scope's host is the host that was selected. */
+/** Every draw was made while its own host was the selected one. */
 function expectEveryDrawOnItsHost(draws: Draw[]) {
-  for (const draw of draws) expect(draw.expected).toBe(draw.host);
+  for (const draw of draws) expect(draw.selectedAtDraw).toBe(draw.host);
 }
 
 for (const kind of ["connected", "connecting", "failed"] as const) {
@@ -250,6 +280,7 @@ for (const kind of ["connected", "connecting", "failed"] as const) {
       const before = draws.length;
       fixture.remove(A);
       await settle();
+      expect(document.body.textContent).toBe("fleet");
       expect(draws.length).toBe(before);
 
       fixture.add(A);
