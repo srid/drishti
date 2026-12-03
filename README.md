@@ -40,7 +40,7 @@ Open <http://localhost:7720>. The UI opens on the **fleet** tab — a single ove
 - **Live time-series charts** (CPU% / memory% / swap% / disk%) over a rolling 1m / 5m / 15m / 30m window, switched by a segmented control. The **agent daemon** samples every host on each poll tick and keeps a durable ring on disk — so the chart survives page reloads, tab switches, parent deploys, and reconnects, and is already populated the first time you open a host. The **fleet overview** carries the same trend at a glance: each host card shows a compact **30m** CPU/memory/swap/disk sparkline drawn from the same ring (pinned to the widest window, no per-card picker). A corrupt or unknown-version ring surfaces as a typed "unavailable" state rather than a silently empty chart. Disk is root-filesystem (`/`) fullness — a slow-moving capacity gauge, not disk I/O. A tab left in the **background** pauses its live views after ~20s and shows a "Paused" placeholder — a hidden tab can't display telemetry, so it stops decoding the 2s frames for it; because the *agent* keeps sampling regardless, the full history is intact the instant the tab is back in view.
 - **Runtime host management** — the `+ add host` button adds hosts, the `×` on each tab removes one. Added/removed hosts persist to `$XDG_STATE_HOME/drishti/hosts.json` (override with `DRISHTI_HOSTS_FILE`), so `nix run github:srid/drishti` with no args restores the last session.
 - **Per-host view memory** — the chart window, process sort column, and process filter stick across reloads via `localStorage`, remembered per host. A **light/dark toggle** (top-right of the tab strip) overrides the OS theme and is remembered globally; until you touch it, the theme follows your system preference. The address-bar / installed-app tint (the PWA `theme-color`) tracks the *chosen* theme — driven reactively from the in-app toggle rather than the OS media query — so it stays in step even when the toggle overrides the system preference.
-- **One host-observation boundary on both OSes** — the agent invokes the Nix-baked [`osfacts` V2](https://github.com/juspay/kolu/tree/master/osfacts) binary through its version-gated TypeScript client. One atomic host-wide snapshot supplies process identity, CPU time, UID, RSS, start time, cwd, state/nice/threads, argv, claimed listeners, and host-wide unclaimed listeners where the OS permits; one `host` reading supplies load, memory, swap, uptime, cumulative per-core CPU plus model/clock metadata, network counters, and root-disk capacity. Usable facts survive a partial source error and the named `source · facet · code` status is shown alongside them. Darwin runs `/bin/ps` beside every process snapshot and uses its CPU/RSS only where osfacts reports those facets unreadable; readable osfacts values always win. Drishti never searches `PATH` and has no `lsof`, `/proc`, `sysctl`, `vm_stat`, `netstat`, or `statfs` fallback.
+- **One host-observation boundary on both OSes** — the agent invokes the Nix-baked [`osfacts` V2](https://github.com/juspay/kolu/tree/master/osfacts) binary through its version-gated TypeScript client. One atomic host-wide snapshot supplies process identity, CPU time, UID, RSS, start time, cwd, state/nice/threads, argv, claimed listeners, and host-wide unclaimed listeners where the OS permits; one `host` reading supplies load, memory, swap, uptime, cumulative per-core CPU plus model/clock metadata, network counters, and root-disk capacity. Usable facts survive a partial source error and the named `source · facet · code` status is shown alongside them. Darwin runs `/bin/ps` beside every process snapshot and uses its CPU/RSS only where osfacts reports those facets unreadable; readable osfacts values always win. On Linux, an opt-in helper can additionally fill other users' cwd and listening-port ownership; those cells carry the same command-fallback provenance (see [Opt-in: other users' working directory and port owners](#opt-in-other-users-working-directory-and-port-owners)). Drishti never searches `PATH` and has no `lsof`, `/proc`, `sysctl`, `vm_stat`, `netstat`, or `statfs` fallback.
 - **Click a process for details** — selecting a row opens an inline panel with CPU and memory shares, full argv, cwd, state, nice value, nullable thread count, linked parent PID, start time, and attributed listeners. Listener addresses are decoded to ordinary IPv4/IPv6 text at the render edge. The compact table has no dedicated ports column; listener addresses remain available in details and filtering. Permission-blind sockets stay visible in a separate unclaimed-listener strip (with UID on Linux when available), collapsed to its count by default rather than becoming a falsely empty process port list. Click the row again, the `✕`, or press `Esc` to close.
 - **Dense host drill-down** — host identity and headline metrics share a compact header, CPU frequency sits inline with utilization only when osfacts reports it, idle NICs and unclaimed listeners start collapsed, and command plus cwd share one process row. CPU%, USER, memory, and clock-corrected UPTIME remain sortable. A fact the operating system does not disclose to the agent's user gets a quiet grey hoverable marker whose tooltip says so in words, while a fact that failed to read keeps the amber marker with its errno; a recovered command-fallback value keeps its number and gains a quiet `↩` naming the command on hover; a fully blind process collapses to one dimmed unreadable row instead of repeating an errno across the table.
 - **Idle NICs collapse** behind a `+N idle` toggle by default, so the few interfaces moving traffic aren't buried under the dozens of always-zero virtual ones (utunN, anpiN, …).
@@ -50,7 +50,9 @@ Open <http://localhost:7720>. The UI opens on the **fleet** tab — a single ove
 
 ## Known limitations
 
-On macOS, Apple gates other users' task info behind a private entitlement. Drishti's ordinary, unprivileged osfacts process cannot read those CPU/RSS facts, so the agent recovers them from Apple's privileged `/bin/ps`. If that command fails, the process frame still publishes and the failure appears as a `/bin/ps` source-error status beside any still-blind cells; a process that exits between the two censuses stays honestly unreadable for that poll. Linux needs no supplement.
+On macOS, Apple gates other users' task info behind a private entitlement. Drishti's ordinary, unprivileged osfacts process cannot read those CPU/RSS facts, so the agent recovers them from Apple's privileged `/bin/ps`. If that command fails, the process frame still publishes and the failure appears as a `/bin/ps` source-error status beside any still-blind cells; a process that exits between the two censuses stays honestly unreadable for that poll. Linux needs no CPU/RSS supplement.
+
+On Linux, an ordinary agent also cannot read another user's working directory or the owner of that user's listening sockets. Without the opt-in helper (below) those facts stay withheld, exactly as they did before the option existed; with it, drishti fills only those two facts and marks them with `↩`.
 
 On macOS 27+, Apple platform signing gates the host-wide unclaimed-listener table, so osfacts reports a named `ports_unclaimed` source failure there. Claimed listeners for the agent's own processes still work.
 
@@ -70,6 +72,45 @@ Host db-internal
 Then add `db-internal` like any other host. The agent spawn, the nix-system probe, and the `nix copy` of the agent closure all hop through the bastion automatically. The jump host must itself be non-interactive from where drishti runs (drishti forces `BatchMode=yes`), so a bastion that prompts for a password fails rather than hangs — use a key.
 
 Mixed-architecture host sets are supported: the monitor bakes ONE agent source (`SURFACE_AGENT_FLAKE_REF`), and `@kolu/surface-remote` probes each host's nix-system on add (asking the host's own Nix for `builtins.currentSystem`) and evaluates `packages.<host-system>.drishti-agent` from it — so one `nix run` drives every architecture, and the agent identity (`DRISHTI_AGENT_BUILD_ID`) is the same value on all of them.
+
+## Opt-in: other users' working directory and port owners
+
+An ordinary Linux process cannot read another user's working directory, or which pid holds that user's listening TCP sockets. Those are the two facts osfacts reports as withheld. A host admin can turn on a small `osfacts-privileged` helper that holds one capability (`CAP_SYS_PTRACE`) and answers only those two facts over a unix socket. When it is present, drishti:
+
+- fills only a process's `cwd` and `ports` facts that osfacts marked unreadable, and only while the pid and start time still match;
+- marks each recovered value with the existing `↩` command-fallback sign, naming `osfacts-privileged`;
+- never replaces a value osfacts read itself, and leaves both facts withheld when the helper is absent;
+- reports a present-but-failing helper as a named `osfacts-privileged` source error for `cwd` and `ports`, in the same status list as every other source failure.
+
+It is off by default. A host without it looks exactly as it does today. macOS has no equivalent; those facts stay withheld there.
+
+### Enable on NixOS
+
+The helper, its systemd units and its package come from the same osfacts revision the agent uses. Import the module this flake exports:
+
+```nix
+{
+  imports = [ inputs.drishti.nixosModules.osfacts-privileged ];
+
+  services.osfacts-privileged = {
+    enable = true;
+    # group = "osfacts-privileged";
+  };
+  users.users.you.extraGroups = [ "osfacts-privileged" ];
+}
+```
+
+The SSH user drishti runs as must be in the group: on a remote host that is the account drishti connects with, and the agent's socket client runs as that account. The group is created empty; membership is the admin's explicit grant. The socket is `/run/osfacts-privileged/snapshot.sock`, mode `0660`, owned by the group.
+
+### Who can see it
+
+- Members of the group can query the helper directly for every process on the host.
+- drishti's dashboard has no login. Enabling the helper therefore shows these facts to anyone who can reach the dashboard, not only to the group. Keep the dashboard on loopback or a trusted private network, as the single-user note above says.
+- The helper answers only cwd and listening-port ownership. It does not expose file contents, memory, environment, or a choice of target.
+
+### Turn it off
+
+Set `services.osfacts-privileged.enable = false` (the default). The unit, socket and group are removed; the agent's next poll finds no socket, treats that as not installed, and publishes today's frame with no error. No agent restart is needed.
 
 ## Architecture
 

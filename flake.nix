@@ -60,6 +60,11 @@
         pkgs = perSystemAttrs."x86_64-linux".pkgs;
         inherit commitHash;
       }).drishtiAgentBuildId;
+
+      # The osfacts source kolu pins, and therefore the one the overlay's
+      # `osfacts` and `osfacts-client` come from. The module export below must
+      # preset THAT package so a host's helper and agent are one revision.
+      osfactsSrc = (import ((import ./npins).kolu + "/npins")).osfacts;
     in
     {
       packages = eachSystem ({ pkgs, b2n }:
@@ -96,6 +101,18 @@
       # `just dev` exports it as DRISHTI_AGENT_BUILD_ID, `just ci::drv-stability`
       # probes it, and the wrapper bakes it — one value, three readers.
       inherit agentBuildId;
+
+      # The opt-in privileged helper's NixOS module, from the same osfacts
+      # revision as the agent's binary. Off by default; enabling it creates
+      # the access group and the socket/service units.
+      nixosModules.osfacts-privileged = { pkgs, ... }: {
+        imports = [
+          (import (osfactsSrc + "/nix/module.nix") {
+            defaultPackage =
+              self.packages.${pkgs.stdenv.hostPlatform.system}.osfacts;
+          })
+        ];
+      };
 
       # home-manager module — runs the monitor as a systemd user service on
       # Linux and a launchd LaunchAgent on macOS. System-independent; the
