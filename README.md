@@ -82,11 +82,15 @@ An ordinary Linux process cannot read another user's working directory, or which
 - never replaces a value osfacts read itself, and leaves both facts withheld when the helper is absent;
 - reports a present-but-failing helper as a named `osfacts-privileged` source error for `cwd` and `ports`, in the same status list as every other source failure.
 
-It is off by default. A host without it looks exactly as it does today. macOS has no equivalent; those facts stay withheld there.
+It is off by default. A host without it looks exactly as it does today. macOS has no *narrower* equivalent: Apple's kernel lets root read both facts, but there is nothing below full root, so drishti leaves them withheld there.
+
+A recovered value can be up to 10 seconds old (the helper answer is reused for that window). A process created after the last ask shows those facts as withheld until the next one. The osfacts [helper section](https://github.com/juspay/osfacts#the-opt-in-privileged-helper) has what the admin is trusting and the kernel 5.14 floor; drishti does not repeat it.
 
 ### Enable on NixOS
 
-The helper, its systemd units and its package come from the same osfacts revision the agent uses. Import the module this flake exports:
+The helper, its systemd units and its package come from the osfacts revision the host's drishti input pins. The agent comes from the monitor that connects, so helper and agent are one revision only when the host follows the same drishti revision the monitor runs; a mismatch is shown as an `osfacts-privileged · VERSION` source error, not silently ignored.
+
+Import the module this flake exports:
 
 ```nix
 {
@@ -110,7 +114,7 @@ The SSH user drishti runs as must be in the group: on a remote host that is the 
 
 ### Turn it off
 
-Set `services.osfacts-privileged.enable = false` (the default). The unit, socket and group are removed; the agent's next poll finds no socket, treats that as not installed, and publishes today's frame with no error. No agent restart is needed.
+Set `services.osfacts-privileged.enable = false` (the default). The unit, socket and group are removed; the agent's next ask within the reuse window (at most 10 seconds) finds no socket, treats that as not installed, and publishes today's frame with no error. No agent restart is needed.
 
 ## Architecture
 
@@ -123,7 +127,7 @@ Parent server (Bun, drishti)
    ▼
 Host 1: drishti-agent daemon     Host 2: drishti-agent daemon     …
    │  ~/.local/state/drishti/ (gate, socket, history.ring.json)
-   │  osfacts V2; Darwin /bin/ps supplements blind process CPU/RSS
+   │  osfacts V2; /bin/ps (Darwin) or the opt-in helper (Linux) supplements blind facts
    ▼
 Kernel
 ```
@@ -135,7 +139,7 @@ Per-host primitives:
 | Primitive | Path | Purpose |
 |---|---|---|
 | **Cell** | `system` | Load averages, cache-aware used/total memory, swap, root-disk (`/`) capacity, uptime, OS, and hostname. All numeric observations come from one cached osfacts V2 `host --load --mem --cpu --net --disk` frame. |
-| **Collection** | `processes` | Host-wide, keyed by PID — short name plus capped full argv, CPU%, rendered UID, cwd, state/nice/nullable threads, PPID, RSS, start identity, listeners, facet-specific `unreadable[]`, and per-facet command `fallbacks[]` provenance. On Darwin, `/bin/ps` fills only osfacts-blind CPU/RSS values. A `U`-only pid remains represented. Snapshot-then-delta. |
+| **Collection** | `processes` | Host-wide, keyed by PID — short name plus capped full argv, CPU%, rendered UID, cwd, state/nice/nullable threads, PPID, RSS, start identity, listeners, facet-specific `unreadable[]`, and per-facet command `fallbacks[]` provenance. On Darwin, `/bin/ps` fills only osfacts-blind CPU/RSS values; on Linux the opt-in helper fills only osfacts-blind cwd and port ownership. A `U`-only pid remains represented. Snapshot-then-delta. |
 | **Collection** | `unclaimedListeners` | Readable listening sockets whose owning pid could not be attributed — `{ port, address, uid }`. This preserves every unclaimed listener osfacts can observe even when per-process descriptor inspection is blind. |
 | **Collection** | `sourceErrors` | Named osfacts `E` rows (`operation`, `source`, `facet`, `code`) accompanying otherwise usable partial frames. |
 | **Collection** | `cpuCores` | Per-core CPU usage, model, and nullable MHz. The whole grid rides the collection's batched deltas. |
