@@ -1,10 +1,17 @@
 import { describe, expect, it } from "bun:test";
 import { Effect } from "effect";
+import { createServer } from "node:net";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { osfactsSourceStatus } from "drishti-common/source-errors";
 import {
+  OsfactsParseError,
   OsfactsSpawnError,
+  OsfactsVersionError,
   parseHostOutput,
   parseSnapshotOutput,
+  privilegedSnapshot,
 } from "osfacts-client";
 import {
   computeCpuUsage,
@@ -49,6 +56,17 @@ const hostFixture = [
   "HDISK\t/\t20000\t8000\t7000",
   "",
 ].join("\n");
+
+/** The privileged seam must stay inert in tests that do not exercise it: a
+ *  real seam would dial the host's `/run` socket and make the test depend on
+ *  whether the helper is installed. */
+const noPrivileged = () =>
+  Effect.fail(
+    new OsfactsSpawnError({
+      message: "osfacts-privileged is not installed",
+      cause: Object.assign(new Error("missing"), { code: "ENOENT" }),
+    }),
+  );
 
 describe("osfacts V2 process observation", () => {
   it("maps RSS, start identity, facet errors and claimed/unclaimed listeners", () => {
@@ -161,6 +179,7 @@ describe("osfacts V2 process observation", () => {
         psCalls++;
         return new Map();
       },
+      noPrivileged,
     );
 
     await reader.readProcesses();
@@ -259,6 +278,8 @@ describe("osfacts V2 process observation", () => {
         }),
       () => Effect.succeed(hostReading),
       () => 10,
+      async () => new Map(),
+      noPrivileged,
     );
     await Promise.all([
       reader.readProcesses(),
