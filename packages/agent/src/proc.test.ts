@@ -592,3 +592,209 @@ describe("cumulative counter projections", () => {
     ).toEqual({ rxBytes: 1200, txBytes: 1900, rxRate: 100, txRate: 0 });
   });
 });
+
+describe("privileged helper seam", () => {
+  const osfactsBody = (extraListener = false) =>
+    [
+      "V\t2",
+      "P\t42\t1\tserver",
+      "S\t42\t1700000000123456",
+      "U\t42\tcwd\tEACCES",
+      "U\t42\tports\tEACCES",
+      "L\tunclaimed\t-\t1000\t8080\t0100007f",
+      ...(extraListener ? ["L\tunclaimed\t-\t1000\t9090\t0100007f"] : []),
+      "",
+    ].join("\n");
+
+  // A reading as the seam hands it back (the socket document adds "Z", which
+  // the client strips before parsing).
+  const helperReadingBody = (extraListener = false) =>
+    [
+      "V\t2",
+      "S\t42\t1700000000123456",
+      'CWD\t42\t"/srv/foreign"',
+      "L\tclaimed\t42\t1000\t8080\t0100007f",
+      ...(extraListener
+        ? ["L\tclaimed\t42\t1000\t9090\t0100007f"]
+        : []),
+      "",
+    ].join("\n");
+  const helperDocument = (extraListener = false) =>
+    `${helperReadingBody(extraListener)}Z\n`;
+
+  it("reuses one helper answer for 10 s while the listener set is unchanged", async () => {
+    let calls = 0;
+    let clock = 1_000;
+    let body = osfactsBody();
+    const reader = createOsfactsReader(
+      "/nix/store/osfacts/bin/osfacts",
+      "linux",
+      "test",
+      () => Effect.succeed(parseSnapshotOutput(body)),
+      () => Effect.succeed(parseHostOutput(hostFixture)),
+      () => clock,
+      async () => new Map(),
+      () => {
+        calls++;
+        return Effect.succeed(parseSnapshotOutput(helperReadingBody()));
+      },
+    );
+
+    await reader.readProcesses();
+    expect(calls).toBe(1);
+    clock = 3_000;
+    await reader.readProcesses();
+    expect(calls).toBe(1);
+
+    body = osfactsBody(true);
+    clock = 5_000;
+    await reader.readProcesses();
+    expect(calls).toBe(2);
+  });
+
+  it("does not ask for a helper answer after the 10 s window", async () => {
+    let calls = 0;
+    let clock = 1_000;
+    const reader = createOsfactsReader(
+      "/nix/store/osfacts/bin/osfacts",
+      "linux",
+      "test",
+      () => Effect.succeed(parseSnapshotOutput(osfactsBody())),
+      () => Effect.succeed(parseHostOutput(hostFixture)),
+      () => clock,
+      async () => new Map(),
+      () => {
+        calls++;
+        return Effect.succeed(parseSnapshotOutput(helperReadingBody()));
+      },
+    );
+
+    await reader.readProcesses();
+    clock = 12_000;
+    await reader.readProcesses();
+    expect(calls).toBe(2);
+  });
+
+  it("stays silent when the helper is not installed", async () => {
+    const reader = createOsfactsReader(
+      "/nix/store/osfacts/bin/osfacts",
+      "linux",
+      "test",
+      () => Effect.succeed(parseSnapshotOutput(osfactsBody())),
+      () => Effect.succeed(parseHostOutput(hostFixture)),
+      () => 1_000,
+      async () => new Map(),
+      () =>
+        Effect.fail(
+          new OsfactsSpawnError({
+            message: "osfacts-privileged missing",
+            cause: Object.assign(new Error("missing"), { code: "ENOENT" }),
+          }),
+        ),
+    );
+
+    const processes = await reader.readProcesses();
+    const errors = [...(await reader.readSourceErrors()).values()];
+    expect(errors).toEqual([]);
+    expect(processes.get(42)).toMatchObject({
+      cwd: null,
+      listeners: [],
+      unreadable: [
+        { facet: "cwd", errno: "EACCES" },
+        { facet: "ports", errno: "EACCES" },
+      ],
+    });
+  });
+
+  it("names the helper source for refused, timeout, version and parse failures", async () => {
+    const failures = [
+      {
+        error: new OsfactsSpawnError({
+          message: "refused",
+          cause: Object.assign(new Error("refused"), {
+            code: "ECONNREFUSED",
+          }),
+        }),
+        code: "ECONNREFUSED",
+      },
+      {
+        error: new OsfactsSpawnError({
+          message: "no answer within 5000 ms",
+          cause: new Error("no answer within 5000 ms"),
+        }),
+        code: "UNAVAILABLE",
+      },
+      { error: new OsfactsVersionError({ message: "V3" }), code: "VERSION" },
+      { error: new OsfactsParseError({ message: "truncated" }), code: "PARSE" },
+    ];
+
+    for (const { error, code } of failures) {
+      const reader = createOsfactsReader(
+        "/nix/store/osfacts/bin/osfacts",
+        "linux",
+        "test",
+        () => Effect.succeed(parseSnapshotOutput(osfactsBody())),
+        () => Effect.succeed(parseHostOutput(hostFixture)),
+        () => 1_000,
+        async () => new Map(),
+        () => Effect.fail(error),
+      );
+      const processes = await reader.readProcesses();
+      const errors = [...(await reader.readSourceErrors()).values()];
+      expect(errors).toEqual([
+        {
+          operation: "snapshot",
+          source: "osfacts-privileged",
+          facet: "cwd",
+          code,
+        },
+        {
+          operation: "snapshot",
+          source: "osfacts-privileged",
+          facet: "ports",
+          code,
+        },
+      ]);
+      expect(processes.get(42)?.cwd).toBeNull();
+    }
+  });
+
+  it("reads a real helper socket and fills the foreign process", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "drishti-privileged-"));
+    const path = join(dir, "snapshot.sock");
+    const server = createServer((socket) => {
+      socket.end(helperDocument());
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(path, resolve);
+    });
+    try {
+      const reader = createOsfactsReader(
+        "/nix/store/osfacts/bin/osfacts",
+        "linux",
+        "test",
+        () => Effect.succeed(parseSnapshotOutput(osfactsBody())),
+        () => Effect.succeed(parseHostOutput(hostFixture)),
+        () => 1_000,
+        async () => new Map(),
+        () => privilegedSnapshot(path),
+      );
+      const processes = await reader.readProcesses();
+      const unclaimed = await reader.readUnclaimedListeners();
+      expect(processes.get(42)).toMatchObject({
+        cwd: "/srv/foreign",
+        listeners: [{ uid: 1000, port: 8080, address: "0100007f" }],
+        fallbacks: [
+          { facet: "cwd", command: "osfacts-privileged" },
+          { facet: "ports", command: "osfacts-privileged" },
+        ],
+        unreadable: [],
+      });
+      expect(unclaimed.size).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
