@@ -51,11 +51,12 @@ import {
   mergePrivilegedProcessFacts,
   OSFACTS_PRIVILEGED_SOCKET,
   PRIVILEGED_COMMAND,
-  PROCESS_FACT_MAX,
-  readingListenerKeys,
-  sameListenerKeys,
-  truncateFact,
 } from "./privilegedProcessFacts";
+import {
+  listenerKey,
+  PROCESS_FACT_MAX,
+  truncateFact,
+} from "./processFacts";
 import { recoverUnreadableProcessUsage } from "./processUsageFallback";
 
 type RawSystemInfo = Omit<
@@ -184,13 +185,33 @@ export function computeCpuUsage(
 function sourceErrorsFromReading(
   reading: SnapshotReading | HostReading,
   operation: SourceErrorFact["operation"],
+  source?: string,
 ): SourceErrorFact[] {
-  return reading.errors.map(({ source, facet, code }) => ({
+  return reading.errors.map(({ source: rowSource, facet, code }) => ({
     operation,
-    source,
+    source: source ?? rowSource,
     facet,
     code,
   }));
+}
+
+function readingListenerKeys(
+  reading: SnapshotReading,
+): Set<UnclaimedListenerId> {
+  return new Set(
+    reading.ports.map(({ uid, address, port }) =>
+      listenerKey(uid, address, port),
+    ),
+  );
+}
+
+function sameListenerKeys(
+  a: ReadonlySet<UnclaimedListenerId>,
+  b: ReadonlySet<UnclaimedListenerId>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const key of a) if (!b.has(key)) return false;
+  return true;
 }
 
 export function processesFromOsfacts(
@@ -287,7 +308,7 @@ export function processesFromOsfacts(
       continue;
     }
     const uid = row.uid ?? null;
-    const key = `${uid ?? "-"}:${row.address}:${row.port}`;
+    const key = listenerKey(uid, row.address, row.port);
     unclaimedListeners.set(key, { uid, port: row.port, address: row.address });
   }
   return {
@@ -382,6 +403,13 @@ export type ReadHost = typeof readOsfactsHost;
 export type ReadDarwinProcessUsage = typeof readDarwinProcessUsage;
 export type ReadPrivilegedSnapshot = typeof privilegedSnapshot;
 
+/** One helper outcome. `reading: null` is a remembered failure or an absent
+ *  helper; `errors` is what the status list shows either way. */
+interface PrivilegedAnswer {
+  reading: SnapshotReading | null;
+  errors: SourceErrorFact[];
+}
+
 /** One osfacts subprocess per fact family per cache window. The independently
  * polled surface collections share the same atomic V2 reading rather than
  * racing three host subprocesses and computing rates from mismatched frames. */
@@ -411,11 +439,6 @@ export function createOsfactsReader(
   let privilegedCache:
     | { takenMs: number; answer: Promise<PrivilegedAnswer> }
     | undefined;
-
-  type PrivilegedAnswer = {
-    reading: SnapshotReading | null;
-    errors: SourceErrorFact[];
-  };
 
   const askPrivileged = async (): Promise<PrivilegedAnswer> => {
     try {
@@ -689,21 +712,13 @@ export function createOsfactsReader(
  *  the user can act on; they join the same status list under the helper's
  *  name, with the helper's facet and code. */
 function helperSourceErrors(reading: SnapshotReading): SourceErrorFact[] {
-  return reading.errors.map(({ facet, code }) => ({
-    operation: "snapshot",
-    source: PRIVILEGED_COMMAND,
-    facet,
-    code,
-  }));
+  return sourceErrorsFromReading(reading, "snapshot", PRIVILEGED_COMMAND);
 }
 
 /** The helper is optional. A missing socket means "not installed" and is not
  *  an error; every other failure is one named source error for each facet the
  *  helper could have filled. */
-function privilegedFailureAnswer(error: unknown): {
-  reading: SnapshotReading | null;
-  errors: SourceErrorFact[];
-} {
+function privilegedFailureAnswer(error: unknown): PrivilegedAnswer {
   const code = privilegedFailureCode(error);
   if (code === null) return { reading: null, errors: [] };
   return {
@@ -729,31 +744,29 @@ function privilegedFailureCode(error: unknown): string | null {
   if (error instanceof OsfactsVersionError) return "VERSION";
   if (error instanceof OsfactsParseError) return "PARSE";
   if (error instanceof OsfactsSpawnError) {
-    const cause = error.cause;
-    if (cause !== null && typeof cause === "object" && "code" in cause) {
-      const code = cause.code;
-      if (typeof code === "string" && code.length > 0) {
-        // Not installed is the off switch, not a failure.
-        return code === "ENOENT" ? null : code;
-      }
+    const code = objectErrorCode(error.cause);
+    if (code !== undefined) {
+      // Not installed is the off switch, not a failure.
+      return code === "ENOENT" ? null : code;
     }
     return "UNAVAILABLE";
   }
   return "UNAVAILABLE";
 }
 
+/** A Node-style `.code` on an unknown value, or undefined. One reader for the
+ *  census command and the helper socket, so both name the same errno. */
+function objectErrorCode(error: unknown): string | undefined {
+  if (error === null || typeof error !== "object" || !("code" in error))
+    return undefined;
+  const code = error.code;
+  return typeof code === "string" && code.length > 0 ? code : undefined;
+}
+
 /** Prefer Node system-error codes (ENOENT, ETIMEDOUT) so the source-error
  * banner names a stable failure; fall back to one token rather than free text. */
 function enrichmentFailureCode(error: unknown): string {
-  if (
-    error !== null &&
-    typeof error === "object" &&
-    "code" in error &&
-    typeof (error as { code: unknown }).code === "string" &&
-    (error as { code: string }).code.length > 0
-  )
-    return (error as { code: string }).code;
-  return "ENRICHMENT_FAILED";
+  return objectErrorCode(error) ?? "ENRICHMENT_FAILED";
 }
 
 export function osfactsBinPath(): string {

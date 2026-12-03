@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import type { Process, UnclaimedListener } from "drishti-common";
 import { parseSnapshotOutput } from "osfacts-client";
+import { listenerKey } from "./processFacts";
 import {
-  listenerKey,
   mergePrivilegedProcessFacts,
   PRIVILEGED_COMMAND,
 } from "./privilegedProcessFacts";

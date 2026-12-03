@@ -16,6 +16,11 @@ import type {
   UnclaimedListenerId,
 } from "drishti-common";
 import type { SnapshotReading } from "osfacts-client";
+import {
+  listenerKey,
+  PROCESS_FACT_MAX,
+  truncateFact,
+} from "./processFacts";
 
 /** The provenance string a recovered row carries, same shape as `/bin/ps`. */
 export const PRIVILEGED_COMMAND = "osfacts-privileged";
@@ -24,42 +29,7 @@ export const PRIVILEGED_COMMAND = "osfacts-privileged";
 export const OSFACTS_PRIVILEGED_SOCKET =
   "/run/osfacts-privileged/snapshot.sock";
 
-/** osfacts caps its own display strings; a recovered cwd must read the same. */
-export const PROCESS_FACT_MAX = 200;
-export function truncateFact(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
-}
-
-/** The identity of one listening socket across both readings. Two sockets can
- *  share it (SO_REUSEPORT, two pids), so it names a socket, not an owner. */
-export function listenerKey(
-  uid: number | null | undefined,
-  address: string,
-  port: number,
-): UnclaimedListenerId {
-  return `${uid ?? "-"}:${address}:${port}`;
-}
-
-/** The listener set of a reading — what the reuse window compares. */
-export function readingListenerKeys(
-  reading: SnapshotReading,
-): Set<UnclaimedListenerId> {
-  return new Set(
-    reading.ports.map((row) =>
-      listenerKey(row.uid, row.address, row.port),
-    ),
-  );
-}
-
-export function sameListenerKeys(
-  a: ReadonlySet<UnclaimedListenerId>,
-  b: ReadonlySet<UnclaimedListenerId>,
-): boolean {
-  if (a.size !== b.size) return false;
-  for (const key of a) if (!b.has(key)) return false;
-  return true;
-}
-
+/** The merged process map and unclaimed-listener map. */
 export interface PrivilegedMerge {
   processes: Map<Pid, Process>;
   unclaimedListeners: Map<UnclaimedListenerId, UnclaimedListener>;
