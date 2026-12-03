@@ -652,7 +652,7 @@ describe("privileged helper seam", () => {
     expect(calls).toBe(2);
   });
 
-  it("does not ask for a helper answer after the 10 s window", async () => {
+  it("asks again after the 10 s window", async () => {
     let calls = 0;
     let clock = 1_000;
     const reader = createOsfactsReader(
@@ -716,6 +716,13 @@ describe("privileged helper seam", () => {
           }),
         }),
         code: "ECONNREFUSED",
+      },
+      {
+        error: new OsfactsSpawnError({
+          message: "denied",
+          cause: Object.assign(new Error("denied"), { code: "EACCES" }),
+        }),
+        code: "EACCES",
       },
       {
         error: new OsfactsSpawnError({
@@ -796,5 +803,91 @@ describe("privileged helper seam", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("privileged helper failures and self-reported blindness", () => {
+  const osfactsBody = [
+    "V\t2",
+    "P\t42\t1\tserver",
+    "S\t42\t1700000000123456",
+    "U\t42\tcwd\tEACCES",
+    "U\t42\tports\tEACCES",
+    "L\tunclaimed\t-\t1000\t8080\t0100007f",
+    "",
+  ].join("\n");
+
+  it("shows a source error the helper reports about itself", async () => {
+    const helperReading = parseSnapshotOutput(
+      [
+        "V\t2",
+        "S\t42\t1700000000123456",
+        'CWD\t42\t"/srv/foreign"',
+        "E\tproc_self_fdinfo\tports\tEINVAL",
+        "",
+      ].join("\n"),
+    );
+    const reader = createOsfactsReader(
+      "/nix/store/osfacts/bin/osfacts",
+      "linux",
+      "test",
+      () => Effect.succeed(parseSnapshotOutput(osfactsBody)),
+      () => Effect.succeed(parseHostOutput(hostFixture)),
+      () => 1_000,
+      async () => new Map(),
+      () => Effect.succeed(helperReading),
+    );
+
+    const processes = await reader.readProcesses();
+    const errors = [...(await reader.readSourceErrors()).values()];
+    expect(errors).toEqual([
+      {
+        operation: "snapshot",
+        source: "osfacts-privileged",
+        facet: "ports",
+        code: "EINVAL",
+      },
+    ]);
+    expect(processes.get(42)).toMatchObject({
+      cwd: "/srv/foreign",
+      listeners: [],
+      unreadable: [{ facet: "ports", errno: "EACCES" }],
+    });
+  });
+
+  it("remembers a helper failure for the window and reports it again", async () => {
+    let calls = 0;
+    let clock = 1_000;
+    const reader = createOsfactsReader(
+      "/nix/store/osfacts/bin/osfacts",
+      "linux",
+      "test",
+      () => Effect.succeed(parseSnapshotOutput(osfactsBody)),
+      () => Effect.succeed(parseHostOutput(hostFixture)),
+      () => clock,
+      async () => new Map(),
+      () => {
+        calls++;
+        return Effect.fail(
+          new OsfactsSpawnError({
+            message: "denied",
+            cause: Object.assign(new Error("denied"), { code: "EACCES" }),
+          }),
+        );
+      },
+    );
+
+    const first = [...(await reader.readSourceErrors()).values()];
+    expect(calls).toBe(1);
+    expect(first).toHaveLength(2);
+
+    clock = 3_000;
+    const second = [...(await reader.readSourceErrors()).values()];
+    expect(calls).toBe(1);
+    expect(second).toEqual(first);
+
+    clock = 12_000;
+    await reader.readSourceErrors();
+    expect(calls).toBe(2);
   });
 });

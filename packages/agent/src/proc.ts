@@ -51,6 +51,7 @@ import {
   mergePrivilegedProcessFacts,
   OSFACTS_PRIVILEGED_SOCKET,
   PRIVILEGED_COMMAND,
+  PROCESS_FACT_MAX,
   readingListenerKeys,
   sameListenerKeys,
   truncateFact,
@@ -213,7 +214,7 @@ export function processesFromOsfacts(
   const commands = new Map(
     reading.argv.map(({ pid, argv }) => [
       pid,
-      truncateFact(argv.join(" "), 200),
+      truncateFact(argv.join(" "), PROCESS_FACT_MAX),
     ]),
   );
   const unreadable = new Map<
@@ -237,7 +238,7 @@ export function processesFromOsfacts(
       cpuPct: cpuPct.get(row.pid) ?? 0,
       user: users.get(row.pid) ?? "",
       cwd: cwds.has(row.pid)
-        ? truncateFact(cwds.get(row.pid)!, 200)
+        ? truncateFact(cwds.get(row.pid)!, PROCESS_FACT_MAX)
         : null,
       state: status?.state ?? null,
       nice: status?.nice ?? null,
@@ -403,17 +404,28 @@ export function createOsfactsReader(
   let hostBaseline: HostBaseline | undefined;
 
   // The helper is a host-wide ask, so its answer is reused across polls while
-  // it is young and the listener set has not moved. One ask per process poll
-  // at most: the cache holds the in-flight promise, and a failure clears it so
-  // the next poll tries again.
+  // it is young and the listener set has not moved. One ask per window
+  // whatever the outcome: a failure is remembered for the same 10 s and keeps
+  // being reported rather than retried on every poll.
   const PRIVILEGED_REUSE_MS = 10_000;
   let privilegedCache:
-    | { takenMs: number; promise: Promise<SnapshotReading> }
+    | { takenMs: number; answer: Promise<PrivilegedAnswer> }
     | undefined;
 
   type PrivilegedAnswer = {
     reading: SnapshotReading | null;
     errors: SourceErrorFact[];
+  };
+
+  const askPrivileged = async (): Promise<PrivilegedAnswer> => {
+    try {
+      const reading = await Effect.runPromise(
+        readPrivileged(OSFACTS_PRIVILEGED_SOCKET),
+      );
+      return { reading, errors: helperSourceErrors(reading) };
+    } catch (error) {
+      return privilegedFailureAnswer(error);
+    }
   };
 
   const privilegedAnswer = async (
@@ -425,25 +437,18 @@ export function createOsfactsReader(
       privilegedCache !== undefined &&
       takenMs - privilegedCache.takenMs < PRIVILEGED_REUSE_MS
     ) {
-      try {
-        const cached = await privilegedCache.promise;
-        if (sameListenerKeys(readingListenerKeys(cached), currentKeys))
-          return { reading: cached, errors: [] };
-      } catch {
-        // A failed attempt is not an answer; ask again below.
-        privilegedCache = undefined;
-      }
+      const cached = await privilegedCache.answer;
+      // A remembered failure is reported again without a retry; a successful
+      // answer is reused only while the listener set holds.
+      if (
+        cached.reading === null ||
+        sameListenerKeys(readingListenerKeys(cached.reading), currentKeys)
+      )
+        return cached;
     }
-    try {
-      const promise = Effect.runPromise(
-        readPrivileged(OSFACTS_PRIVILEGED_SOCKET),
-      );
-      privilegedCache = { takenMs, promise };
-      return { reading: await promise, errors: [] };
-    } catch (error) {
-      privilegedCache = undefined;
-      return privilegedFailureAnswer(error);
-    }
+    const answer = askPrivileged();
+    privilegedCache = { takenMs, answer };
+    return answer;
   };
 
   // Assembled in one literal rather than mutated field by field: the ring
@@ -678,6 +683,18 @@ export function createOsfactsReader(
     exportBaselines,
     importBaselines,
   };
+}
+
+/** The helper's own `E` rows (e.g. its ports source was blind) are failures
+ *  the user can act on; they join the same status list under the helper's
+ *  name, with the helper's facet and code. */
+function helperSourceErrors(reading: SnapshotReading): SourceErrorFact[] {
+  return reading.errors.map(({ facet, code }) => ({
+    operation: "snapshot",
+    source: PRIVILEGED_COMMAND,
+    facet,
+    code,
+  }));
 }
 
 /** The helper is optional. A missing socket means "not installed" and is not

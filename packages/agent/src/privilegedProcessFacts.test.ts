@@ -155,8 +155,78 @@ describe("privileged process facts merge", () => {
       ),
     );
 
-    expect(merged.processes.get(42)).toBe(original);
+    // The claim itself is dropped, but the helper READ this process's ports:
+    // zero listeners is an answer, so the withheld marker goes and the
+    // provenance stays.
+    expect(merged.processes.get(42)).toEqual({
+      ...original,
+      listeners: [],
+      fallbacks: [{ facet: "ports", command: PRIVILEGED_COMMAND }],
+      unreadable: [{ facet: "cwd", errno: "EACCES" }],
+    });
     expect(merged.unclaimedListeners.size).toBe(0);
+  });
+
+  it("answers ports with zero listeners for another read process", () => {
+    const withListener = foreign({ startedAtMs: 1000 });
+    const without = foreign({ startedAtMs: 2000 });
+    const merged = mergePrivilegedProcessFacts(
+      new Map([
+        [42, withListener],
+        [43, without],
+      ]),
+      unclaimed(),
+      reading(
+        [
+          "S\t42\t1000000",
+          "S\t43\t2000000",
+          `L\tclaimed\t42\t${socket.uid}\t${socket.port}\t${socket.address}`,
+          "",
+        ].join("\n"),
+      ),
+    );
+
+    expect(merged.processes.get(43)).toMatchObject({
+      listeners: [],
+      fallbacks: [{ facet: "ports", command: PRIVILEGED_COMMAND }],
+      unreadable: [{ facet: "cwd", errno: "EACCES" }],
+    });
+    expect(merged.processes.get(42)?.listeners).toEqual([socket]);
+  });
+
+  it("gives nothing to a process whose ports osfacts read itself", () => {
+    const original = process({ unreadable: [] });
+    const merged = mergePrivilegedProcessFacts(
+      new Map([[42, original]]),
+      unclaimed(),
+      reading(
+        [
+          "S\t42\t1000000",
+          `L\tclaimed\t42\t${socket.uid}\t${socket.port}\t${socket.address}`,
+          "",
+        ].join("\n"),
+      ),
+    );
+
+    expect(merged.processes.get(42)).toBe(original);
+  });
+
+  it("does not treat a blind helper ports source as an answer", () => {
+    const original = foreign();
+    const merged = mergePrivilegedProcessFacts(
+      new Map([[42, original]]),
+      unclaimed(),
+      reading(
+        [
+          "S\t42\t1000000",
+          "E\tproc_self_fdinfo\tports\tEINVAL",
+          `L\tclaimed\t42\t${socket.uid}\t${socket.port}\t${socket.address}`,
+          "",
+        ].join("\n"),
+      ),
+    );
+
+    expect(merged.processes.get(42)).toBe(original);
   });
 
   it("leaves the process alone when the helper was blind on that facet", () => {

@@ -24,9 +24,8 @@ export const PRIVILEGED_COMMAND = "osfacts-privileged";
 export const OSFACTS_PRIVILEGED_SOCKET =
   "/run/osfacts-privileged/snapshot.sock";
 
-const DISPLAY_FACT_MAX = 200;
-
 /** osfacts caps its own display strings; a recovered cwd must read the same. */
+export const PROCESS_FACT_MAX = 200;
 export function truncateFact(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 }
@@ -102,6 +101,12 @@ export function mergePrivilegedProcessFacts(
     });
     helperClaims.set(row.pid, claims);
   }
+  // The helper's own ports source can be blind (stage 1 emits
+  // `E proc_self_fdinfo ports …` when it cannot learn the socket mount).
+  // An empty `L` set then means "not read", not "none".
+  const helperPortsBlind = reading.errors.some(
+    ({ facet }) => facet === "ports",
+  );
 
   // Every listener the CURRENT unprivileged reading still lists, claimed or
   // not. A helper answer may be seconds old; a socket gone since then is not
@@ -143,7 +148,10 @@ export function mergePrivilegedProcessFacts(
 
     let listeners = process.listeners;
     let fillPorts = false;
-    if (portsUnreadable && !blind?.has("ports")) {
+    if (portsUnreadable && !blind?.has("ports") && !helperPortsBlind) {
+      // The helper read this process's ports. Zero listeners is an answer:
+      // drop the marker and record provenance even when nothing attaches.
+      fillPorts = true;
       const held = new Set(
         listeners.map((listener) =>
           listenerKey(listener.uid, listener.address, listener.port),
@@ -154,7 +162,6 @@ export function mergePrivilegedProcessFacts(
         return currentListeners.has(key) && !held.has(key);
       });
       if (attached.length > 0) {
-        fillPorts = true;
         listeners = [...listeners, ...attached];
         for (const claim of attached) {
           const key = listenerKey(claim.uid, claim.address, claim.port);
@@ -172,7 +179,7 @@ export function mergePrivilegedProcessFacts(
 
     mergedProcesses.set(pid, {
       ...process,
-      cwd: fillCwd ? truncateFact(cwd!, DISPLAY_FACT_MAX) : process.cwd,
+      cwd: fillCwd ? truncateFact(cwd!, PROCESS_FACT_MAX) : process.cwd,
       listeners,
       fallbacks: [
         ...process.fallbacks,
