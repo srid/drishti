@@ -7,10 +7,7 @@
  * untracked read in a component body) returns the value from before the pass, so
  * the host view would see a stale scope or none at all.
  */
-import {
-  type ScopedByEntry,
-  scopedByEntry,
-} from "@kolu/surface-map/client";
+import { scopedByEntry } from "@kolu/surface-map/client";
 import type { Pid } from "drishti-common";
 import { type Accessor, createSignal, type Setter } from "solid-js";
 import type { HostMapClient } from "./wire";
@@ -32,13 +29,8 @@ export function createHostScopes(
   map: HostMapClient,
   selectedHost: Accessor<string | null>,
 ): Accessor<HostScope | undefined> {
-  const scopes: ScopedByEntry<string, HostScope> = scopedByEntry(
-    map,
-    selectedHost,
-    (host) => {
-      const [selectedPid, setSelectedPid] = createSignal<Pid | null>(null);
-      return { host, selectedPid, setSelectedPid };
-    },
-  );
-  return scopes.active;
+  return scopedByEntry(map, selectedHost, (host) => {
+    const [selectedPid, setSelectedPid] = createSignal<Pid | null>(null);
+    return { host, selectedPid, setSelectedPid };
+  }).active;
 }

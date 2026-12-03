@@ -155,7 +155,7 @@ function App(props: {
   selected: Accessor<string | null>;
   selectedAt: () => string | null;
   draws: Draw[];
-  assessedKinds: string[];
+  observedKinds: string[];
 }) {
   const shown = createHostScopes(props.client, props.selected);
   // A tracked read of the member's state, so the fixture proves the link state
@@ -163,7 +163,7 @@ function App(props: {
   createEffect(
     () => props.client.entry(A).state().kind,
     (kind) => {
-      props.assessedKinds.push(kind);
+      props.observedKinds.push(kind);
     },
   );
   return (
@@ -181,7 +181,7 @@ async function setup(hosts: readonly string[], kind: LinkKind) {
 
   const [selected, setSelected] = createSignal<string | null>(null);
   const draws: Draw[] = [];
-  const assessedKinds: string[] = [];
+  const observedKinds: string[] = [];
   let selectedAt: string | null = null;
 
   render(() => (
@@ -190,11 +190,11 @@ async function setup(hosts: readonly string[], kind: LinkKind) {
       selected={selected}
       selectedAt={() => selectedAt}
       draws={draws}
-      assessedKinds={assessedKinds}
+      observedKinds={observedKinds}
     />
   ));
   await settle();
-  expect(assessedKinds.at(-1)).toBe(STATE_KIND[kind]);
+  expect(observedKinds.at(-1)).toBe(STATE_KIND[kind]);
 
   /** Select `host` (null = fleet) and assert what the screen shows afterwards.
    *  A change of screen must add exactly one draw; an unchanged one adds none. */
@@ -216,7 +216,6 @@ async function setup(hosts: readonly string[], kind: LinkKind) {
     );
     expect(draws.at(-1)!.host).toBe(host);
   };
-  await show(A);
   return { fixture, draws, show };
 }
 

@@ -608,7 +608,7 @@ function MultiHostApp() {
   // inside the data views below, so a backgrounded tab keeps every host's state.
   // `selectedHost` (nullable — the fleet view selects no host) stays the
   // app-policy "which host is shown"; the framework owns the per-host lifetime.
-  const shownHost = createHostScopes(hostMap, selectedHost);
+  const shownScope = createHostScopes(hostMap, selectedHost);
 
   // ── Cross-host attention (kolu W5: watchByEntry + notify) ──────────────
   // The FRAMEWORK-GATE consumer of the new `alerts` cell: watch EVERY host's
@@ -879,7 +879,7 @@ function MultiHostApp() {
               so returning re-subscribes and the parent re-seeds each snapshot. */}
           <Show when={visible()} fallback={<PausedView />}>
             <Show
-              when={shownHost()}
+              when={shownScope()}
               fallback={
                 <FleetView
                   hosts={hostList()}
