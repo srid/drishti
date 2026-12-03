@@ -168,6 +168,10 @@ export const hostMap = createRoot(() =>
   }),
 );
 
+/** The host map's client type — what `connectSurfaceMap(hostSurfaceMap, …)`
+ *  returns. Named where the value lives, so consumers take it type-only. */
+export type HostMapClient = typeof hostMap;
+
 // The origin's ONE notification seam (kolu W5, `@kolu/surface-app/notify`) —
 // the last hop of cross-host attention. App-scoped alongside the host map it
 // draws from: `App.tsx`'s `watchByEntry` over `hostMap` fires `notify.show`

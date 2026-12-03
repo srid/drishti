@@ -33,18 +33,12 @@ import {
   createSignal,
   For,
   onCleanup,
-  type Setter,
   Show,
   type Signal,
-  untrack,
   useContext,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import {
-  scopedByEntry,
-  type ScopedByEntry,
-  watchByEntry,
-} from "@kolu/surface-map/client";
+import { watchByEntry } from "@kolu/surface-map/client";
 import type { FailureEvidence } from "@kolu/surface-map";
 import {
   type AlertId,
@@ -171,6 +165,7 @@ import { brandColorForTheme } from "./brand";
 import { APP_TITLE } from "./title";
 import { createPageVisibility } from "@solid-primitives/page-utilities";
 import { createVisibilityGate } from "./visibility";
+import { createHostScopes, type HostScope } from "./hostScope";
 import {
   applyTheme,
   initialTheme,
@@ -221,15 +216,6 @@ type ProcessSelection = {
   toggle: (pid: Pid) => void;
 };
 const SelectionContext = createContext<ProcessSelection>();
-
-// One host's per-host VIEW state, owned by the host map's `scopedByEntry` scope
-// (padi W7): the expanded PID lives in the host's OWN reactive scope, retained
-// across a tab switch and disposed when the host leaves the fleet — no longer a
-// `createSignal` reset on every keyed `HostView` remount.
-type HostScope = {
-  selectedPid: Accessor<Pid | null>;
-  setSelectedPid: Setter<Pid | null>;
-};
 
 // Bind a per-host preference to a signal: seed from localStorage and mirror
 // every change back, keyed by host (`defer` skips the redundant write of the
@@ -614,22 +600,15 @@ function MultiHostApp() {
     return v.kind === "host" ? v.host : null;
   });
 
-  // Per-host view state owned BY the host map (padi W7's `scopedByEntry`). Each
-  // host's expanded PID is born in its own reactive scope, RETAINED across a tab
-  // switch (restored verbatim on switch-back), and disposed when the host leaves
-  // the fleet. This replaces the per-`HostView` `createSignal` that reset to
-  // `null` on every keyed remount: "expanded pid lost on tab switch" dissolves
-  // into the scope's retention. `selectedHost` (nullable — the fleet view selects
-  // no host) stays the app-policy "which host is shown"; the framework owns the
-  // per-host lifetime.
-  const hostScopes: ScopedByEntry<string, HostScope> = scopedByEntry(
-    hostMap,
-    selectedHost,
-    () => {
-      const [selectedPid, setSelectedPid] = createSignal<Pid | null>(null);
-      return { selectedPid, setSelectedPid };
-    },
-  );
+  // ONE value per host: the host together with its remembered view state. The
+  // host view takes that value as its prop, so it cannot be drawn with another
+  // host's state or with none. Each host's state is born in its own reactive
+  // scope, RETAINED across a tab switch (restored verbatim on switch-back), and
+  // disposed when the host leaves the fleet. Created here in the app body, not
+  // inside the data views below, so a backgrounded tab keeps every host's state.
+  // `selectedHost` (nullable — the fleet view selects no host) stays the
+  // app-policy "which host is shown"; the framework owns the per-host lifetime.
+  const shownScope = createHostScopes(hostMap, selectedHost);
 
   // ── Cross-host attention (kolu W5: watchByEntry + notify) ──────────────
   // The FRAMEWORK-GATE consumer of the new `alerts` cell: watch EVERY host's
@@ -900,7 +879,7 @@ function MultiHostApp() {
               so returning re-subscribes and the parent re-seeds each snapshot. */}
           <Show when={visible()} fallback={<PausedView />}>
             <Show
-              when={selectedHost()}
+              when={shownScope()}
               fallback={
                 <FleetView
                   hosts={hostList()}
@@ -909,12 +888,8 @@ function MultiHostApp() {
               }
               keyed
             >
-              {(host) => (
-                <HostView
-                  host={host}
-                  scopes={hostScopes}
-                  raisedSince={raisedSinceFor}
-                />
+              {(scope) => (
+                <HostView scope={scope} raisedSince={raisedSinceFor} />
               )}
             </Show>
           </Show>
@@ -1169,15 +1144,19 @@ function AlertsPanel(props: {
 }
 
 function HostView(props: {
-  host: string;
-  scopes: ScopedByEntry<string, HostScope>;
+  scope: HostScope;
   raisedSince: (host: string, id: AlertId) => number | undefined;
 }) {
+  // The host and its view state arrive as ONE value; the view looks nothing up
+  // and cannot be drawn without it. The keyed `<Show>` mounts one view per scope
+  // value, so capturing it once here is right for this view's whole life.
+  const host = props.scope.host;
+
   // `hostMap.entry(...)` is a PURE lens over the ONE admin transport's
   // key-folded link — the same map the tab chip's dot reads. Multiple
   // consumers on one socket is the supported shape; Effect RPC multiplexes
   // calls per wire TAG, now further folded by `{ mapKey }`.
-  const entry = hostMap.entry(props.host);
+  const entry = hostMap.entry(host);
 
   // `system`/`connection` are void-input CELLS. `@kolu/surface-map`'s
   // entry-router transform folds a void-input member's envelope as
@@ -1220,17 +1199,16 @@ function HostView(props: {
   // `connection` cell streams the resulting copying→connecting→connected
   // transition back on its own.
   const onReconnect = () => {
-    void runCall(adminRpc().hosts.reconnect({ host: props.host })).catch((err) =>
-      console.error(`reconnect ${props.host} failed`, err),
+    void runCall(adminRpc().hosts.reconnect({ host })).catch((err) =>
+      console.error(`reconnect ${host} failed`, err),
     );
   };
 
   // W3.4 / U2.2: daemon status comes from the fleet store (single writer);
   // local convergence mirror for the standing banner only.
   const daemonStore = useDaemonStatusStore();
-  const daemonStatus = () => daemonStore.byHost()[props.host] ?? null;
-  const daemonPollError = () =>
-    daemonStore.pollErrorByHost()[props.host] ?? null;
+  const daemonStatus = () => daemonStore.byHost()[host] ?? null;
+  const daemonPollError = () => daemonStore.pollErrorByHost()[host] ?? null;
   // The banner's convergence state is ONE signal holding the pair the pure
   // folds take and return (`{ anomaly, pollError }`), with two readers over it.
   // That is what lets each mirror below read its own previous value through the
@@ -1251,7 +1229,7 @@ function HostView(props: {
     setConvergenceState((prev) => applyConvergencePollError(prev, err));
   });
   const onRenew = () => {
-    daemonStore.renew(props.host);
+    daemonStore.renew(host);
   };
 
   // The live process table, over the framework's OWN batched-deltas store. The
@@ -1274,7 +1252,7 @@ function HostView(props: {
     browserSurface.descriptors.collections.processes,
     {
       source: unenrolledStreamCall(
-        hostCollections(props.host).processes.unenrolledDeltas,
+        hostCollections(host).processes.unenrolledDeltas,
         undefined,
       ),
     },
@@ -1298,20 +1276,11 @@ function HostView(props: {
   );
 
   // Which PID is expanded into the detail panel (null = none). A transient focus,
-  // not a per-host persisted pref — but now OWNED per-host by the host-map scope,
-  // so it survives a tab switch (restored verbatim on switch-back) instead of
-  // resetting. Still cleared when its process exits (the effect just below) so the
-  // panel never has to special-case a vanished pid.
-  // Expanded PID — owned per-host by the host-map scope (survives tab-away). The
-  // active host's scope is stable for this HostView's lifetime (a tab switch
-  // remounts HostView with the new host's scope) and is defined by construction:
-  // HostView only mounts for a live `selectedHost`, which the map has activated.
-  // That stability is why the read is a deliberate one-time `untrack` snapshot:
-  // this body never wants the NEXT host's scope, it wants its own.
-  const scope = untrack(() => props.scopes.active());
-  if (scope === undefined)
-    throw new Error("HostView: the active host has no scope");
-  const { selectedPid, setSelectedPid } = scope;
+  // not a per-host persisted pref — owned per-host by the scope value this view
+  // was drawn with, so it survives a tab switch (restored verbatim on
+  // switch-back). Still cleared when its process exits (the effect just below) so
+  // the panel never has to special-case a vanished pid.
+  const { selectedPid, setSelectedPid } = props.scope;
   const toggleSelected = (pid: Pid) =>
     setSelectedPid((cur) => (cur === pid ? null : pid));
 
@@ -1326,8 +1295,8 @@ function HostView(props: {
   // starts empty with `pending() === true`; without this gate,
   // switching back would read the RETAINED per-host `selectedPid` against that
   // empty first frame and clear it BEFORE the first real snapshot arrives —
-  // silently defeating the scopedByEntry adoption (the expanded PID surviving
-  // tab-away). Once the first snapshot lands, `pending()` latches false and a
+  // silently dropping the expanded PID that was meant to survive tab-away.
+  // Once the first snapshot lands, `pending()` latches false and a
   // genuinely-exited pid still clears against the LOADED table.
   createEffect(
     () =>
@@ -1351,14 +1320,10 @@ function HostView(props: {
   // These signals live in this keyed component, so each host restores its
   // own filter/sort/window on reload or tab switch — per-host scope falls
   // out of where the state already lives.
-  const [filter, setFilter] = createPersistedSignal<string>(
-    "filter",
-    props.host,
-    "",
-  );
+  const [filter, setFilter] = createPersistedSignal<string>("filter", host, "");
   const [sortKey, setSortKey] = createPersistedSignal<ProcessSortKey>(
     "sort",
-    props.host,
+    host,
     DEFAULT_PROCESS_SORT_KEY,
     (raw) => (PROCESS_SORT_KEYS as readonly string[]).includes(raw),
   );
@@ -1440,7 +1405,7 @@ function HostView(props: {
   const [historyWindow, setHistoryWindow] =
     createPersistedSignal<HistoryWindowKey>(
       "window",
-      props.host,
+      host,
       DEFAULT_HISTORY_WINDOW,
       isHistoryWindowKey,
     );
@@ -1448,9 +1413,7 @@ function HostView(props: {
 
   // metricHistory owns its own teardown via this view's reactive owner —
   // see `subscribeMetricHistory` / `projectHistory`.
-  const { history, streamError, unavailable } = subscribeMetricHistory(
-    props.host,
-  );
+  const { history, streamError, unavailable } = subscribeMetricHistory(host);
   const { latest: latestSample, points } = projectHistory(
     history,
     windowMs,
@@ -1476,7 +1439,7 @@ function HostView(props: {
         entryState={entryState}
         count={allPids().length}
         daemonStatus={daemonStatus()}
-        onDaemonClick={() => daemonStore.setDialogHost(props.host)}
+        onDaemonClick={() => daemonStore.setDialogHost(host)}
       />
       {/* The readiness gate is the entry's own connection PHASE (`connectionPhaseOf`,
           the same word the header paints) — the per-host `SurfaceHealth`
@@ -1504,7 +1467,7 @@ function HostView(props: {
             <button
               type="button"
               class="rounded border border-amber-600/50 px-2 py-0.5 font-medium hover:bg-amber-500/20"
-              onClick={() => daemonStore.setDialogHost(props.host)}
+              onClick={() => daemonStore.setDialogHost(host)}
             >
               Details
             </button>
@@ -1529,7 +1492,7 @@ function HostView(props: {
         <AlertsPanel
           ids={raisedIds()}
           system={currentSystem()}
-          raisedAt={(id) => props.raisedSince(props.host, id)}
+          raisedAt={(id) => props.raisedSince(host, id)}
         />
         <SourceErrorNotice
           facts={mergeSourceErrorFacts(
@@ -1577,7 +1540,7 @@ function HostView(props: {
               }
               onKill={(signal) =>
                 runCall(
-                  hostRpc(props.host).process.kill({
+                  hostRpc(host).process.kill({
                     pid: s().pid,
                     signal,
                   }),
