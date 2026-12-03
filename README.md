@@ -88,7 +88,7 @@ A recovered value can be up to 10 seconds old (the helper answer is reused for t
 
 ### Enable on NixOS
 
-The helper, its systemd units and its package come from the osfacts revision the host's drishti input pins. The agent comes from the monitor that connects, so helper and agent are one revision only when the host follows the same drishti revision the monitor runs; a mismatch is shown as an `osfacts-privileged · VERSION` source error, not silently ignored.
+The helper, its systemd units and its package come from the osfacts revision the host's drishti input pins. The agent comes from the monitor that connects, so helper and agent are one revision only when the host follows the same drishti revision the monitor runs. Two revisions that both speak the same document format work together without a warning; a helper whose document format version differs is shown as an `osfacts-privileged · VERSION` source error.
 
 Import the module this flake exports:
 
