@@ -60,6 +60,12 @@
         pkgs = perSystemAttrs."x86_64-linux".pkgs;
         inherit commitHash;
       }).drishtiAgentBuildId;
+
+      # The osfacts source kolu pins, and therefore the one the overlay's
+      # `osfacts` and `osfacts-client` come from; one definition in
+      # nix/osfacts-source.nix. The module export below presets THAT package so
+      # a host's helper and agent are one revision.
+      osfactsSrc = import ./nix/osfacts-source.nix;
     in
     {
       packages = eachSystem ({ pkgs, b2n }:
@@ -96,6 +102,64 @@
       # `just dev` exports it as DRISHTI_AGENT_BUILD_ID, `just ci::drv-stability`
       # probes it, and the wrapper bakes it — one value, three readers.
       inherit agentBuildId;
+
+      # `nix flake check` evaluates this on every Linux system and the `nix`
+      # CI node builds it. It exists because `nix flake check` alone only
+      # proves the attribute is module-shaped: a function returning a function
+      # passed it. This evaluates a real NixOS config with the exported module,
+      # enabled and disabled, and asserts the socket, group and package.
+      checks = eachSystem ({ pkgs, ... }:
+        pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+          let
+            system = pkgs.stdenv.hostPlatform.system;
+            evalWith = enable:
+              (import (pkgs.path + "/nixos/lib/eval-config.nix") {
+                inherit system;
+                modules = [
+                  self.nixosModules.osfacts-privileged
+                  { services.osfacts-privileged.enable = enable; }
+                ];
+              }).config;
+            enabled = evalWith true;
+            disabled = evalWith false;
+            expected = self.packages.${system}.osfacts.outPath;
+            fail = message: throw "osfacts module check: ${message}";
+          in
+          {
+            osfacts-module =
+              pkgs.runCommand "osfacts-module-check" { } (
+                if
+                  enabled.services.osfacts-privileged.package.outPath
+                  != expected
+                then fail "the enabled module does not use this flake's osfacts"
+                else if !(enabled.users.groups ? osfacts-privileged)
+                then fail "the enabled module did not create the access group"
+                else if !(enabled.systemd.sockets ? osfacts-privileged)
+                then fail "the enabled module did not define the socket"
+                else if disabled.systemd.sockets ? osfacts-privileged
+                then fail "the disabled module still defines the socket"
+                else if disabled.users.groups ? osfacts-privileged
+                then fail "the disabled module still creates the group"
+                else ''
+                  test -e ${enabled.systemd.units."osfacts-privileged.socket".unit}
+                  touch $out
+                ''
+              );
+          }
+        )
+      );
+
+      # The opt-in privileged helper's NixOS module, from the same osfacts
+      # revision as the agent's binary. Off by default; enabling it creates
+      # the access group and the socket/service units.
+      nixosModules.osfacts-privileged = { pkgs, ... }: {
+        imports = [
+          (import (osfactsSrc + "/nix/module.nix") {
+            defaultPackage =
+              self.packages.${pkgs.stdenv.hostPlatform.system}.osfacts;
+          })
+        ];
+      };
 
       # home-manager module — runs the monitor as a systemd user service on
       # Linux and a launchd LaunchAgent on macOS. System-independent; the

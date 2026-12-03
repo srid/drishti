@@ -18,6 +18,10 @@ import { hostname, platform } from "node:os";
 import {
   host as readOsfactsHost,
   type HostReading,
+  OsfactsParseError,
+  OsfactsSpawnError,
+  OsfactsVersionError,
+  privilegedSnapshot,
   type SnapshotReading,
   type UnreadableFacet,
   snapshotHost,
@@ -43,6 +47,16 @@ import {
   type ProcessUsage,
   readDarwinProcessUsage,
 } from "./darwinPs";
+import {
+  mergePrivilegedProcessFacts,
+  OSFACTS_PRIVILEGED_SOCKET,
+  PRIVILEGED_COMMAND,
+} from "./privilegedProcessFacts";
+import {
+  listenerKey,
+  PROCESS_FACT_MAX,
+  truncateFact,
+} from "./processFacts";
 import { recoverUnreadableProcessUsage } from "./processUsageFallback";
 
 type RawSystemInfo = Omit<
@@ -171,13 +185,33 @@ export function computeCpuUsage(
 function sourceErrorsFromReading(
   reading: SnapshotReading | HostReading,
   operation: SourceErrorFact["operation"],
+  source?: string,
 ): SourceErrorFact[] {
-  return reading.errors.map(({ source, facet, code }) => ({
+  return reading.errors.map(({ source: rowSource, facet, code }) => ({
     operation,
-    source,
+    source: source ?? rowSource,
     facet,
     code,
   }));
+}
+
+function readingListenerKeys(
+  reading: SnapshotReading,
+): Set<UnclaimedListenerId> {
+  return new Set(
+    reading.ports.map(({ uid, address, port }) =>
+      listenerKey(uid, address, port),
+    ),
+  );
+}
+
+function sameListenerKeys(
+  a: ReadonlySet<UnclaimedListenerId>,
+  b: ReadonlySet<UnclaimedListenerId>,
+): boolean {
+  if (a.size !== b.size) return false;
+  for (const key of a) if (!b.has(key)) return false;
+  return true;
 }
 
 export function processesFromOsfacts(
@@ -199,7 +233,10 @@ export function processesFromOsfacts(
   const cwds = new Map(reading.cwds.map(({ pid, cwd }) => [pid, cwd]));
   const statuses = new Map(reading.statuses.map((row) => [row.pid, row]));
   const commands = new Map(
-    reading.argv.map(({ pid, argv }) => [pid, truncate(argv.join(" "), 200)]),
+    reading.argv.map(({ pid, argv }) => [
+      pid,
+      truncateFact(argv.join(" "), PROCESS_FACT_MAX),
+    ]),
   );
   const unreadable = new Map<
     Pid,
@@ -221,7 +258,9 @@ export function processesFromOsfacts(
       command: commands.get(row.pid) || row.name,
       cpuPct: cpuPct.get(row.pid) ?? 0,
       user: users.get(row.pid) ?? "",
-      cwd: cwds.has(row.pid) ? truncate(cwds.get(row.pid)!, 200) : null,
+      cwd: cwds.has(row.pid)
+        ? truncateFact(cwds.get(row.pid)!, PROCESS_FACT_MAX)
+        : null,
       state: status?.state ?? null,
       nice: status?.nice ?? null,
       threads: status?.threads ?? null,
@@ -269,7 +308,7 @@ export function processesFromOsfacts(
       continue;
     }
     const uid = row.uid ?? null;
-    const key = `${uid ?? "-"}:${row.address}:${row.port}`;
+    const key = listenerKey(uid, row.address, row.port);
     unclaimedListeners.set(key, { uid, port: row.port, address: row.address });
   }
   return {
@@ -362,6 +401,14 @@ export function hostFromOsfacts(
 export type SnapshotHost = typeof snapshotHost;
 export type ReadHost = typeof readOsfactsHost;
 export type ReadDarwinProcessUsage = typeof readDarwinProcessUsage;
+export type ReadPrivilegedSnapshot = typeof privilegedSnapshot;
+
+/** One helper outcome. `reading: null` is a remembered failure or an absent
+ *  helper; `errors` is what the status list shows either way. */
+interface PrivilegedAnswer {
+  reading: SnapshotReading | null;
+  errors: SourceErrorFact[];
+}
 
 /** One osfacts subprocess per fact family per cache window. The independently
  * polled surface collections share the same atomic V2 reading rather than
@@ -374,6 +421,7 @@ export function createOsfactsReader(
   readHost: ReadHost = readOsfactsHost,
   now: () => number = Date.now,
   readDarwinUsage: ReadDarwinProcessUsage = readDarwinProcessUsage,
+  readPrivileged: ReadPrivilegedSnapshot = privilegedSnapshot,
 ): ProcReader {
   const maxAgeMs = 1_000;
   let processCache:
@@ -382,6 +430,49 @@ export function createOsfactsReader(
   let hostCache: { takenMs: number; promise: Promise<HostFrame> } | undefined;
   let processBaseline: ProcessBaseline | undefined;
   let hostBaseline: HostBaseline | undefined;
+
+  // The helper is a host-wide ask, so its answer is reused across polls while
+  // it is young and the listener set has not moved. One ask per window
+  // whatever the outcome: a failure is remembered for the same 10 s and keeps
+  // being reported rather than retried on every poll.
+  const PRIVILEGED_REUSE_MS = 10_000;
+  let privilegedCache:
+    | { takenMs: number; answer: Promise<PrivilegedAnswer> }
+    | undefined;
+
+  const askPrivileged = async (): Promise<PrivilegedAnswer> => {
+    try {
+      const reading = await Effect.runPromise(
+        readPrivileged(OSFACTS_PRIVILEGED_SOCKET),
+      );
+      return { reading, errors: helperSourceErrors(reading) };
+    } catch (error) {
+      return privilegedFailureAnswer(error);
+    }
+  };
+
+  const privilegedAnswer = async (
+    reading: SnapshotReading,
+    takenMs: number,
+  ): Promise<PrivilegedAnswer> => {
+    const currentKeys = readingListenerKeys(reading);
+    if (
+      privilegedCache !== undefined &&
+      takenMs - privilegedCache.takenMs < PRIVILEGED_REUSE_MS
+    ) {
+      const cached = await privilegedCache.answer;
+      // A remembered failure is reported again without a retry; a successful
+      // answer is reused only while the listener set holds.
+      if (
+        cached.reading === null ||
+        sameListenerKeys(readingListenerKeys(cached.reading), currentKeys)
+      )
+        return cached;
+    }
+    const answer = askPrivileged();
+    privilegedCache = { takenMs, answer };
+    return answer;
+  };
 
   // Assembled in one literal rather than mutated field by field: the ring
   // schema's `process` / `host` are `Schema.optionalKey`, whose decoded fields
@@ -488,7 +579,7 @@ export function createOsfactsReader(
         }),
       ),
       nativeCensus,
-    ]).then(([reading, census]) => {
+    ]).then(async ([reading, census]) => {
       const current = new Map<Pid, number>(
         reading.cpuTimes.map(({ pid, cpuTimeUs }) => [pid, cpuTimeUs]),
       );
@@ -505,21 +596,43 @@ export function createOsfactsReader(
         cpuPct.set(pid, Math.round(pct * 10) / 10);
       }
       processBaseline = { takenMs, cpuTimes: current };
-      const frame = processesFromOsfacts(reading, cpuPct);
-      // Recovery is a Darwin sequence step. Linux keeps the pure osfacts map.
+      const base = processesFromOsfacts(reading, cpuPct);
+      const canFill = [...base.processes.values()].some((process) =>
+        process.unreadable.some(
+          ({ facet }) => facet === "cwd" || facet === "ports",
+        ),
+      );
+      const privileged: PrivilegedAnswer =
+        os === "linux" && canFill
+          ? await privilegedAnswer(reading, takenMs)
+          : { reading: null, errors: [] };
+      const merged =
+        privileged.reading === null
+          ? base
+          : mergePrivilegedProcessFacts(
+              base.processes,
+              base.unclaimedListeners,
+              privileged.reading,
+            );
+      // Recovery is a Darwin sequence step. Linux keeps the pure osfacts map
+      // (with the privileged merge already applied above).
       const processes =
         os === "darwin"
           ? recoverUnreadableProcessUsage(
-              frame.processes,
+              base.processes,
               census.usage,
-              frame.sourceErrors,
+              base.sourceErrors,
               DARWIN_PS_PATH,
             )
-          : frame.processes;
+          : merged.processes;
       return {
-        ...frame,
         processes,
-        sourceErrors: [...frame.sourceErrors, ...census.errors],
+        unclaimedListeners: merged.unclaimedListeners,
+        sourceErrors: [
+          ...base.sourceErrors,
+          ...census.errors,
+          ...privileged.errors,
+        ],
       };
     });
     processCache = { takenMs, promise };
@@ -595,22 +708,65 @@ export function createOsfactsReader(
   };
 }
 
-function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+/** The helper's own `E` rows (e.g. its ports source was blind) are failures
+ *  the user can act on; they join the same status list under the helper's
+ *  name, with the helper's facet and code. */
+function helperSourceErrors(reading: SnapshotReading): SourceErrorFact[] {
+  return sourceErrorsFromReading(reading, "snapshot", PRIVILEGED_COMMAND);
+}
+
+/** The helper is optional. A missing socket means "not installed" and is not
+ *  an error; every other failure is one named source error for each facet the
+ *  helper could have filled. */
+function privilegedFailureAnswer(error: unknown): PrivilegedAnswer {
+  const code = privilegedFailureCode(error);
+  if (code === null) return { reading: null, errors: [] };
+  return {
+    reading: null,
+    errors: [
+      {
+        operation: "snapshot",
+        source: PRIVILEGED_COMMAND,
+        facet: "cwd",
+        code,
+      },
+      {
+        operation: "snapshot",
+        source: PRIVILEGED_COMMAND,
+        facet: "ports",
+        code,
+      },
+    ],
+  };
+}
+
+function privilegedFailureCode(error: unknown): string | null {
+  if (error instanceof OsfactsVersionError) return "VERSION";
+  if (error instanceof OsfactsParseError) return "PARSE";
+  if (error instanceof OsfactsSpawnError) {
+    const code = objectErrorCode(error.cause);
+    if (code !== undefined) {
+      // Not installed is the off switch, not a failure.
+      return code === "ENOENT" ? null : code;
+    }
+    return "UNAVAILABLE";
+  }
+  return "UNAVAILABLE";
+}
+
+/** A Node-style `.code` on an unknown value, or undefined. One reader for the
+ *  census command and the helper socket, so both name the same errno. */
+function objectErrorCode(error: unknown): string | undefined {
+  if (error === null || typeof error !== "object" || !("code" in error))
+    return undefined;
+  const code = error.code;
+  return typeof code === "string" && code.length > 0 ? code : undefined;
 }
 
 /** Prefer Node system-error codes (ENOENT, ETIMEDOUT) so the source-error
  * banner names a stable failure; fall back to one token rather than free text. */
 function enrichmentFailureCode(error: unknown): string {
-  if (
-    error !== null &&
-    typeof error === "object" &&
-    "code" in error &&
-    typeof (error as { code: unknown }).code === "string" &&
-    (error as { code: string }).code.length > 0
-  )
-    return (error as { code: string }).code;
-  return "ENRICHMENT_FAILED";
+  return objectErrorCode(error) ?? "ENRICHMENT_FAILED";
 }
 
 export function osfactsBinPath(): string {

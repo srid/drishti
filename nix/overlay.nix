@@ -18,11 +18,10 @@ let
   };
   # osfacts graduated out of the kolu tree into its own repo at OSF5
   # (juspay/kolu#2093); `kolu + "/osfacts"` no longer exists. Read it from
-  # KOLU'S OWN npins pin rather than adding a second drishti pin, so the
-  # binary and its client can never be a revision kolu does not test against
-  # — the same one-revision invariant the in-tree directory used to give for
-  # free.
-  osfactsSrc = (import (kolu + "/npins")).osfacts;
+  # KOLU'S OWN npins pin — one definition shared with the flake's NixOS module
+  # export — so the binary and its client can never be a revision kolu does not
+  # test against.
+  osfactsSrc = import ./osfacts-source.nix;
 in
 {
   kolu-surface = mkKoluPackage "surface";

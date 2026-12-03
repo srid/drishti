@@ -2355,6 +2355,10 @@ function ProcessDetail(props: {
     processThreadCell(p(), p().threads?.toString() ?? "—");
   const portsCell = () =>
     processTableCell(p(), "ports", "none observed");
+  const listenerFallback = () => {
+    const cell = portsCell();
+    return cell.kind === "fallback" ? cell.command : undefined;
+  };
   const startedText = () => {
     const started = p().startedAtMs;
     return started === null ? "—" : new Date(started).toLocaleString();
@@ -2472,7 +2476,7 @@ function ProcessDetail(props: {
               />
             }
           >
-            <span class="flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
+            <span class="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
               <For each={p().listeners}>
                 {(listener) => (
                   <span title={`raw network-order address: ${listener.address}`}>
@@ -2481,6 +2485,9 @@ function ProcessDetail(props: {
                   </span>
                 )}
               </For>
+              <Show when={listenerFallback()}>
+                {(command) => <FallbackMark command={command()} />}
+              </Show>
             </span>
           </Show>
         </DetailRow>
